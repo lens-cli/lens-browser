@@ -108,6 +108,12 @@ describe('AuthorizedRuntime operations', () => {
 
     await assert.rejects(() => runtime.selectProfile(agentB.token, 'work'), (err) => err.code === 'unauthorized');
     await assert.rejects(() => runtime.deleteProfile(agentB.token, 'work', { confirm: true }), (err) => err.code === 'unauthorized');
+    await assert.rejects(
+      () => runtime.exportProfile(agentB.token, 'work', { outPath: 'x', confirm: true }),
+      (err) => err.code === 'unauthorized',
+    );
+    const exported = await runtime.exportProfile(agentA.token, 'work', { outPath: `${home.dir}/work.lensprofile`, confirm: true });
+    assert.equal(exported.profile, 'work');
     await assert.rejects(() => runtime.createSession(agentB.token, { profile: 'work' }), (err) => err.code === 'unauthorized');
     await assert.rejects(() => runtime.startSession(agentB.token, session.id), (err) => err.code === 'unauthorized');
     await assert.rejects(() => runtime.saveSessionState(agentB.token, session.id, { a: 1 }), (err) => err.code === 'unauthorized');

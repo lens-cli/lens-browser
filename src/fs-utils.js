@@ -102,4 +102,46 @@ export async function verifyPrivatePermissions(p) {
   return (st.mode & 0o777) === PRIVATE_FILE_MODE;
 }
 
+export async function walkPrivateTree(root, visit) {
+  const st = await fsp.lstat(root);
+  if (st.isSymbolicLink()) {
+    throw new LensError('invalid_profile_path', 'Refusing symlinked path in profile tree.', EXIT.FAILURE, { path: root });
+  }
+  if (st.isDirectory()) {
+    for (const entry of await fsp.readdir(root)) {
+      await walkPrivateTree(path.join(root, entry), visit);
+    }
+  }
+  return visit(root, st);
+}
+
+export async function ensurePrivateTree(root) {
+  return walkPrivateTree(root, async (filePath, st) => {
+    if (st.isDirectory()) {
+      if (isPosix()) await fsp.chmod(filePath, PRIVATE_DIR_MODE);
+    } else if (isPosix()) {
+      await fsp.chmod(filePath, PRIVATE_FILE_MODE);
+    }
+  });
+}
+
+export async function verifyPrivateTree(root) {
+  const issues = [];
+  try {
+    await walkPrivateTree(root, async (filePath, st) => {
+      if (!isPosix()) return;
+      const expected = st.isDirectory() ? PRIVATE_DIR_MODE : PRIVATE_FILE_MODE;
+      const actual = st.mode & 0o777;
+      if (actual !== expected) issues.push({ path: filePath, mode: actual, expected });
+    });
+  } catch (err) {
+    if (err instanceof LensError) {
+      issues.push({ path: err.details?.path ?? root, symlink: true, reason: err.message });
+    } else {
+      throw err;
+    }
+  }
+  return { ok: issues.length === 0, issues };
+}
+
 export { fs, fsp, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE };

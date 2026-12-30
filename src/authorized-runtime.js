@@ -1,5 +1,6 @@
 import { AgentIdentityStore } from './identity.js';
 import { AuthorizationPolicy } from './authorization.js';
+import { exportProfileBundle } from './profile-archive.js';
 import { ProfileStore } from './profile-store.js';
 import { SessionStore } from './session-store.js';
 
@@ -50,6 +51,17 @@ export class AuthorizedRuntime {
       ownerAgentId: profile.ownerAgentId,
     });
     return this.profiles.delete(name, options);
+  }
+
+  async exportProfile(token, name, options = {}) {
+    const agent = await this.authenticate(token);
+    const profile = await this.profiles.get(name);
+    this.policy.require(agent.agentId, 'profile.export', {
+      type: 'profile',
+      id: name,
+      ownerAgentId: profile.ownerAgentId,
+    });
+    return exportProfileBundle(this.profiles, name, options);
   }
 
   async createSession(token, { profile = null, ephemeral = false, mode = 'headless' } = {}) {
