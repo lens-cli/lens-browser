@@ -31,7 +31,7 @@ export class ProfileStore {
     return path.join(this.dirFor(name), 'profile.json');
   }
 
-  async create(name) {
+  async create(name, { ownerAgentId = null } = {}) {
     validateProfileName(name);
     await ensurePrivateDir(this.root);
     const existing = await this.#names();
@@ -48,6 +48,7 @@ export class ProfileStore {
     const profile = {
       schemaVersion: PROFILE_SCHEMA_VERSION,
       name,
+      ownerAgentId,
       createdAt: now,
       lastUsedAt: null,
       defaultMode: 'headless',

@@ -47,7 +47,7 @@ export class SessionStore {
     return path.join(this.dirFor(id), 'state.json');
   }
 
-  async create({ profile = null, ephemeral = false, mode = 'headless' } = {}) {
+  async create({ profile = null, ephemeral = false, mode = 'headless', ownerAgentId = null } = {}) {
     assertMode(mode);
     if (ephemeral && profile) {
       throw new LensError('invalid_session', 'An ephemeral session cannot be bound to a profile.', EXIT.USAGE);
@@ -72,6 +72,7 @@ export class SessionStore {
       id,
       profile: ephemeral ? null : profile,
       ephemeral: Boolean(ephemeral),
+      ownerAgentId,
       mode,
       createdAt: now,
       lastUsedAt: null,
