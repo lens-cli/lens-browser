@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>JS XHR Fixture</title>
+  </head>
+  <body>
+    <div id="out">loading</div>
+    <script>
+      fetch('/api/data.json')
+        .then((res) => res.json())
+        .then((data) => {
+          document.getElementById('out').textContent = data.token;
+        });
+    </script>
+  </body>
+</html>

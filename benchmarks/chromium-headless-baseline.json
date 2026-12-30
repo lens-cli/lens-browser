@@ -1,0 +1,129 @@
+{
+  "generatedAt": "2026-12-30T22:43:40.025Z",
+  "corpus": [
+    {
+      "id": "static",
+      "type": "static",
+      "path": "/static.html",
+      "expect": [
+        "STATIC_TOKEN_1"
+      ]
+    },
+    {
+      "id": "static-form",
+      "type": "static",
+      "path": "/static-form.html",
+      "expect": [
+        "FORM_TOKEN_1"
+      ]
+    },
+    {
+      "id": "js-xhr",
+      "type": "js-xhr",
+      "path": "/js-xhr.html",
+      "expect": [
+        "XHR_TOKEN_1"
+      ]
+    },
+    {
+      "id": "spa",
+      "type": "spa",
+      "path": "/spa.html",
+      "expect": [
+        "SPA_TOKEN_1"
+      ]
+    },
+    {
+      "id": "auth",
+      "type": "auth",
+      "path": "/auth.html",
+      "expect": [
+        "AUTH_TOKEN_1"
+      ]
+    },
+    {
+      "id": "interaction",
+      "type": "interaction",
+      "path": "/interaction.html",
+      "expect": [
+        "INTERACTION_READY_1"
+      ]
+    }
+  ],
+  "engines": {
+    "chromium-headless": {
+      "engine": "chromium-headless",
+      "pages": [
+        {
+          "id": "static",
+          "type": "static",
+          "url": "http://127.0.0.1:63043/static.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 1772.368208,
+          "rssBytes": 891781120,
+          "cpuMs": 640
+        },
+        {
+          "id": "static-form",
+          "type": "static",
+          "url": "http://127.0.0.1:63043/static-form.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 514.2569999999998,
+          "rssBytes": 738181120,
+          "cpuMs": 580
+        },
+        {
+          "id": "js-xhr",
+          "type": "js-xhr",
+          "url": "http://127.0.0.1:63043/js-xhr.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 665.8935000000001,
+          "rssBytes": 696369152,
+          "cpuMs": 520
+        },
+        {
+          "id": "spa",
+          "type": "spa",
+          "url": "http://127.0.0.1:63043/spa.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 489.98091699999986,
+          "rssBytes": 639614976,
+          "cpuMs": 560
+        },
+        {
+          "id": "auth",
+          "type": "auth",
+          "url": "http://127.0.0.1:63043/auth.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 690.6954999999998,
+          "rssBytes": 694599680,
+          "cpuMs": 530
+        },
+        {
+          "id": "interaction",
+          "type": "interaction",
+          "url": "http://127.0.0.1:63043/interaction.html",
+          "pass": true,
+          "reason": null,
+          "wallMs": 510.93975000000046,
+          "rssBytes": 749371392,
+          "cpuMs": 570
+        }
+      ],
+      "medians": {
+        "wallMs": 590.07525,
+        "rssBytes": 717275136,
+        "cpuMs": 565
+      },
+      "passed": 6,
+      "failed": 0,
+      "passRate": 1,
+      "pass": true
+    }
+  }
+}

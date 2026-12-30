@@ -67,6 +67,7 @@ export class Router {
       dispatchState,
       outcome,
       durationMs: roundMs(durationMs),
+      pinned: task.pinnedEngine !== null,
       timestamp: new Date().toISOString(),
       ...extra,
     };

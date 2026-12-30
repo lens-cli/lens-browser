@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Interaction Fixture</title>
+  </head>
+  <body>
+    <button id="go" type="button">Go</button>
+    <p id="ready">INTERACTION_READY_1</p>
+    <p id="result">idle</p>
+    <script>
+      document.getElementById('go').addEventListener('click', () => {
+        document.getElementById('result').textContent = 'INTERACTION_TOKEN_1';
+      });
+    </script>
+  </body>
+</html>
