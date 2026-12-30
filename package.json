@@ -1,0 +1,20 @@
+{
+  "name": "@lens-cli/browser",
+  "version": "0.0.0",
+  "description": "Lens Browser — an agent-first browser: durable agent identities on Chromium plus an in-repo lightweight headless engine.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "lens-browser": "bin/lens-browser.js"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "files": [
+    "bin/",
+    "src/"
+  ]
+}

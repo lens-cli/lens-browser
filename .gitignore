@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.local
+coverage/
+
+# Project control plane is local only: never tracked, never pushed.
+CLAUDE.md
+.claude/
