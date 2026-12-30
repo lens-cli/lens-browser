@@ -47,8 +47,12 @@ describe('session.create', () => {
 describe('session state isolation and persistence', () => {
   test('state files are separate per session and survive a new store instance', async () => {
     const a = await sessions.create({ profile: 'work' });
+    const a2 = await sessions.create({ profile: 'work' });
     const b = await sessions.create({ profile: 'play' });
     const e = await sessions.create({ ephemeral: true });
+    assert.equal(await sessions.storageDirFor(a.id), await sessions.storageDirFor(a2.id));
+    assert.notEqual(await sessions.storageDirFor(a.id), await sessions.storageDirFor(b.id));
+    assert.notEqual(await sessions.storageDirFor(a.id), await sessions.storageDirFor(e.id));
     assert.notEqual(sessions.stateFileFor(a.id), sessions.stateFileFor(b.id));
     assert.notEqual(sessions.stateFileFor(a.id), sessions.stateFileFor(e.id));
 

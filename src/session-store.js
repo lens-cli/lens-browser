@@ -121,6 +121,11 @@ export class SessionStore {
     return { session: record, running: active !== null, active: active ? { mode: active.mode, startedAt: active.startedAt } : null };
   }
 
+  async storageDirFor(id) {
+    const record = await this.get(id);
+    return record.ephemeral ? path.join(this.dirFor(id), 'ephemeral') : this.profiles.dirFor(record.profile);
+  }
+
   #lockTargetFor(record) {
     return record.ephemeral ? this.dirFor(record.id) : this.profiles.dirFor(record.profile);
   }
