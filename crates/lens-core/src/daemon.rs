@@ -83,18 +83,21 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-#[allow(dead_code)]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     if cfg!(unix) {
-        let status = Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        matches!(status, Ok(value) if value.success())
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output();
+        match output {
+            Ok(value) => {
+                let status = String::from_utf8_lossy(&value.stdout).trim().to_string();
+                !status.is_empty() && !status.starts_with('Z')
+            }
+            Err(_) => false,
+        }
     } else {
         let output = Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}")])
@@ -440,6 +443,12 @@ fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -
     if let Some(endpoint) = &active.cdp_endpoint {
         if let Ok(mut cdp) = crate::cdp::CdpClient::connect(endpoint) {
             let _ = cdp.send("Browser.close", json!({}), None);
+        }
+        if let Some(pid) = active.child_pid {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_millis(3000) && process_alive(pid) {
+                thread::sleep(Duration::from_millis(50));
+            }
         }
         thread::sleep(Duration::from_millis(150));
     }
