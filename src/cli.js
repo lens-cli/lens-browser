@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { connectDaemon, ensureDaemon } from './daemon-client.js';
 import { EXIT, LensError } from './errors.js';
 import { ProfileStore } from './profile-store.js';
 import { SessionStore } from './session-store.js';
+import { installEngineVersion, runDoctor } from './setup.js';
 
 const USAGE = `lens-browser — agent-first browser runtime
 
@@ -20,6 +22,13 @@ Session commands:
   session.show <id>
   session.delete <id> --yes
 
+Setup commands:
+  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]
+  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]
+  doctor
+  daemon.connect
+  daemon.close
+
 Global flags:
   --json    Machine-readable JSON on stdout
   --yes     Confirm destructive operations
@@ -31,7 +40,7 @@ function parseArgs(argv) {
   const flags = { json: false, yes: false, help: false, ephemeral: false };
   const options = {};
   const positional = [];
-  const valueFlags = new Set(['--profile', '--mode']);
+  const valueFlags = new Set(['--profile', '--mode', '--source', '--version', '--sha256', '--api-version', '--engine']);
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -141,6 +150,34 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       case 'session.delete': {
         const id = requireArg(positional, 1, 'id');
         return respond(await sessions.delete(id, { confirm: flags.yes }));
+      }
+      case 'engine.install':
+      case 'engine.upgrade': {
+        if (!options.source) throw new LensError('usage', `${command} requires --source <path>.`, EXIT.USAGE);
+        if (!options.version) throw new LensError('usage', `${command} requires --version <v>.`, EXIT.USAGE);
+        const apiVersion = options['api-version'] ? Number(options['api-version']) : 1;
+        const result = await installEngineVersion({
+          engine: options.engine ?? 'lite',
+          version: options.version,
+          sourcePath: options.source,
+          expectedSha256: options.sha256 ?? null,
+          apiVersion,
+        });
+        return respond(result);
+      }
+      case 'doctor':
+        return respond(await runDoctor());
+      case 'daemon.connect': {
+        const client = await ensureDaemon();
+        const info = await client.request('status');
+        client.close();
+        return respond({ connected: true, daemon: info });
+      }
+      case 'daemon.close': {
+        const client = await connectDaemon();
+        const result = await client.request('shutdown');
+        client.close();
+        return respond(result);
       }
       default:
         throw new LensError('unknown_command', `Unknown command: ${command}`, EXIT.USAGE);
