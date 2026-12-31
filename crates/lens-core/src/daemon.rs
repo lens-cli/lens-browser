@@ -685,6 +685,30 @@ fn active_page_for_profile(
     Ok((session_id, endpoint, target_id))
 }
 
+fn resolve_ref_selector(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    reference: &str,
+) -> Result<String, LensError> {
+    let guard = state.lock().unwrap();
+    let active = guard
+        .active
+        .get(session_id)
+        .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+    active
+        .refs
+        .get(reference)
+        .and_then(|value| value.get("selector"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            LensError::failure(
+                "unknown_ref",
+                format!("Unknown reference \"{reference}\". Take a fresh page.inspect snapshot."),
+            )
+        })
+}
+
 fn handle_method(
     state: &Arc<Mutex<DaemonState>>,
     method: &str,
@@ -766,6 +790,59 @@ fn handle_method(
             let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
             cdp.close();
             Ok(json!({ "profile": profile, "url": info["url"], "title": info["title"] }))
+        }
+        "page.click" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.click requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::click_selector(&mut cdp, &page_session, &selector)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "clicked": result["clicked"] }))
+        }
+        "page.fill" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let value = params.get("value").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.fill requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::fill_selector(&mut cdp, &page_session, &selector, value)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "filled": true }))
+        }
+        "page.press" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+            if key.is_empty() {
+                return Err(LensError::usage("usage", "page.press requires a key."));
+            }
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::press_key(&mut cdp, &page_session, key)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "pressed": key }))
+        }
+        "page.scroll" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let direction = params.get("direction").and_then(Value::as_str).unwrap_or("down");
+            let amount = params.get("amount").and_then(Value::as_f64);
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::scroll(&mut cdp, &page_session, direction, amount)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "direction": direction, "y": result["y"] }))
         }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");

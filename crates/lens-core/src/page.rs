@@ -132,6 +132,7 @@ pub fn get_value(cdp: &mut CdpClient, session: &str, what: &str) -> Result<Value
         "url" => Ok(cdp.evaluate(session, "location.href")?),
         "title" => Ok(cdp.evaluate(session, "document.title")?),
         "ready" | "state" => Ok(cdp.evaluate(session, "document.readyState")?),
+        "scrollY" => Ok(cdp.evaluate(session, "window.scrollY")?),
         other => Err(LensError::usage("usage", format!("Unknown get target: {other}"))),
     }
 }
@@ -150,4 +151,127 @@ pub fn find(cdp: &mut CdpClient, session: &str, query: &str) -> Result<Value, Le
         }
     }
     Ok(json!({ "matches": matches }))
+}
+
+fn json_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn resolve_element(cdp: &mut CdpClient, session: &str, selector: &str, action: &str) -> Result<Value, LensError> {
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el) return JSON.stringify({{ok:false, reason:'missing'}}); if (!el.isConnected) return JSON.stringify({{ok:false, reason:'detached'}}); el.scrollIntoView({{block:'center', inline:'center'}}); const r = el.getBoundingClientRect(); if (r.width === 0 && r.height === 0) return JSON.stringify({{ok:false, reason:'hidden'}}); return JSON.stringify({{ok:true, x: r.left + r.width / 2, y: r.top + r.height / 2}}); }})()",
+        selector = json_string(selector),
+    );
+    let raw = evaluate_string(cdp, session, &expr)?;
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(parsed);
+    }
+    let reason = parsed.get("reason").and_then(Value::as_str).unwrap_or("missing");
+    let code = if reason == "hidden" { "element_hidden" } else { "stale_ref" };
+    Err(LensError::new(
+        code,
+        format!("Cannot {action}: reference is stale or unavailable ({reason}). Take a fresh page.inspect snapshot."),
+        EXIT_FAILURE,
+    )
+    .with_details(json!({ "selector": selector, "reason": reason })))
+}
+
+pub fn click_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Result<Value, LensError> {
+    let point = resolve_element(cdp, session, selector, "click")?;
+    let x = point["x"].as_f64().unwrap_or(0.0);
+    let y = point["y"].as_f64().unwrap_or(0.0);
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseMoved", "x": x, "y": y }),
+        Some(session),
+    )?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(80));
+    Ok(json!({ "clicked": true, "x": x, "y": y }))
+}
+
+pub fn fill_selector(cdp: &mut CdpClient, session: &str, selector: &str, value: &str) -> Result<Value, LensError> {
+    let _ = resolve_element(cdp, session, selector, "fill")?;
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el) return JSON.stringify({{ok:false}}); el.focus(); const value = {value}; if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {{ const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : (el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype); const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(el, value); else el.value = value; }} else if (el.isContentEditable) {{ el.textContent = value; }} else {{ return JSON.stringify({{ok:false, reason:'not_editable'}}); }} el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); return JSON.stringify({{ok:true}}); }})()",
+        selector = json_string(selector),
+        value = json_string(value),
+    );
+    let raw = evaluate_string(cdp, session, &expr)?;
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(LensError::failure(
+            "fill_failed",
+            format!("Cannot fill target element: {}", parsed.get("reason").and_then(Value::as_str).unwrap_or("unknown")),
+        ));
+    }
+    Ok(json!({ "filled": true }))
+}
+
+pub fn press_key(cdp: &mut CdpClient, session: &str, key: &str) -> Result<Value, LensError> {
+    let (code, vk, text) = match key {
+        "Enter" => ("Enter", 13, Some("\r")),
+        "Tab" => ("Tab", 9, None),
+        "Escape" | "Esc" => ("Escape", 27, None),
+        "Backspace" => ("Backspace", 8, None),
+        "ArrowUp" => ("ArrowUp", 38, None),
+        "ArrowDown" => ("ArrowDown", 40, None),
+        "ArrowLeft" => ("ArrowLeft", 37, None),
+        "ArrowRight" => ("ArrowRight", 39, None),
+        "Space" | " " => ("Space", 32, Some(" ")),
+        other => (other, 0, None),
+    };
+    let mut down = json!({
+        "type": "keyDown",
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "nativeVirtualKeyCode": vk,
+    });
+    if let Some(text) = text {
+        down["text"] = json!(text);
+    }
+    cdp.send("Input.dispatchKeyEvent", down, Some(session))?;
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": key,
+            "code": code,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+        }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "pressed": key }))
+}
+
+pub fn scroll(cdp: &mut CdpClient, session: &str, direction: &str, amount: Option<f64>) -> Result<Value, LensError> {
+    let delta = match direction {
+        "down" => amount.unwrap_or(400.0),
+        "up" => -amount.unwrap_or(400.0),
+        "top" => {
+            let _ = cdp.evaluate(session, "window.scrollTo(0, 0); true")?;
+            return Ok(json!({ "direction": "top", "y": 0 }));
+        }
+        "bottom" => {
+            let _ = cdp.evaluate(session, "window.scrollTo(0, document.body.scrollHeight); true")?;
+            return Ok(json!({ "direction": "bottom" }));
+        }
+        other => return Err(LensError::usage("usage", format!("Unknown scroll direction: {other}"))),
+    };
+    cdp.evaluate(session, &format!("window.scrollBy(0, {delta}); true"))?;
+    let y = cdp.evaluate(session, "window.scrollY")?;
+    Ok(json!({ "direction": direction, "y": y }))
 }

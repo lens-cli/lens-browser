@@ -117,6 +117,36 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request(command, json!({ "profile": profile }))
         }
+        "page.click" => {
+            let reference = require(1, "ref")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.click requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.click", json!({ "profile": profile, "ref": reference }))
+        }
+        "page.fill" => {
+            let reference = require(1, "ref")?;
+            let value = positional.get(2).cloned().unwrap_or_default();
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.fill requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.fill", json!({ "profile": profile, "ref": reference, "value": value }))
+        }
+        "page.press" => {
+            let key = require(1, "key")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.press requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.press", json!({ "profile": profile, "key": key }))
+        }
+        "page.scroll" => {
+            let direction = require(1, "direction")?;
+            let amount: Option<f64> = positional.get(2).and_then(|value| value.parse().ok());
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.scroll requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.scroll", json!({ "profile": profile, "direction": direction, "amount": amount }))
+        }
         "page.get" => {
             let what = require(1, "what")?;
             let profile = flag("profile")
