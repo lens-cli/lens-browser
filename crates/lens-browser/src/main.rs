@@ -1,12 +1,13 @@
 use std::env;
 use std::process::ExitCode;
 
+use lens_core::daemon::{connect_daemon, ensure_daemon, run_daemon, run_supervisor};
 use lens_core::setup::{install_engine_version, run_doctor, InstallOptions};
 use lens_core::{LensError, ProfileStore, SessionStore, EXIT_OK, EXIT_USAGE};
 use serde_json::json;
 
 fn usage() -> &'static str {
-    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n\nGlobal flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
+    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nGlobal flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
@@ -103,6 +104,15 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             install_engine_version(options)
         }
         "doctor" => run_doctor(&profiles),
+        "daemon.connect" => {
+            let mut client = ensure_daemon()?;
+            let info = client.request("status", json!({}))?;
+            Ok(json!({ "connected": true, "daemon": info }))
+        }
+        "daemon.close" => {
+            let mut client = connect_daemon(1000)?;
+            client.request("shutdown", json!({}))
+        }
         other => Err(LensError::usage(
             "unknown_command",
             format!("Unknown command: {other}"),
@@ -112,15 +122,40 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("__daemon") {
+        return match run_daemon() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{}", err.message);
+                ExitCode::from(err.exit_code.clamp(1, 255) as u8)
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("__supervisor") {
+        return ExitCode::from(run_supervisor().clamp(0, 255) as u8);
+    }
+    if args.first().map(String::as_str) == Some("__hold") {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
     match run(&args) {
         Ok(value) => {
             if let Some(help) = value.get("help").and_then(|item| item.as_str()) {
                 println!("{help}");
             } else {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({ "ok": true, "data": value })).unwrap_or_default()
-                );
+                let output = match value {
+                    serde_json::Value::Object(map) => {
+                        let mut object = serde_json::Map::new();
+                        object.insert("ok".to_string(), serde_json::Value::Bool(true));
+                        for (key, item) in map {
+                            object.insert(key, item);
+                        }
+                        serde_json::Value::Object(object)
+                    }
+                    other => json!({ "ok": true, "data": other }),
+                };
+                println!("{}", serde_json::to_string(&output).unwrap_or_default());
             }
             ExitCode::from(EXIT_OK as u8)
         }

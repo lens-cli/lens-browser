@@ -1,0 +1,899 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use std::net::{TcpListener, TcpStream};
+
+use serde_json::{Value, json};
+
+use crate::error::{EXIT_FAILURE, LensError};
+use crate::fs_utils::{
+    ensure_private_dir, now_rfc3339, read_json_if_exists, remove_path, write_json_atomic,
+};
+use crate::profile_store::ProfileStore;
+use crate::runtime_paths::runtime_dir;
+use crate::session_store::SessionStore;
+
+const REGISTRY_SCHEMA_VERSION: u32 = 1;
+
+pub trait ReadWrite: Read + Write + Send {}
+impl<T: Read + Write + Send> ReadWrite for T {}
+
+pub fn daemon_token_path() -> PathBuf {
+    runtime_dir().join("daemon.token")
+}
+
+pub fn daemon_registry_path() -> PathBuf {
+    runtime_dir().join("daemon.json")
+}
+
+pub fn daemon_endpoint_path() -> PathBuf {
+    if cfg!(windows) {
+        runtime_dir().join("daemon.port")
+    } else {
+        runtime_dir().join("daemon.sock")
+    }
+}
+
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn random_token() -> String {
+    let bytes: [u8; 32] = rand::random();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if cfg!(unix) {
+        let status = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        matches!(status, Ok(value) if value.success())
+    } else {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}")])
+            .output();
+        matches!(output, Ok(value) if String::from_utf8_lossy(&value.stdout).contains(&pid.to_string()))
+    }
+}
+
+fn own_uid() -> Option<u32> {
+    if cfg!(unix) {
+        let output = Command::new("id").arg("-u").output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+    } else {
+        None
+    }
+}
+
+fn claimed_peer_uid(pid: u32) -> Option<u32> {
+    if !cfg!(unix) || pid == 0 {
+        return None;
+    }
+    let output = Command::new("ps")
+        .args(["-o", "uid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().lines().next()?.trim().parse().ok()
+}
+
+fn bind_listener() -> Result<(Box<dyn ReadWriteListener>, bool), LensError> {
+    let dir = runtime_dir();
+    ensure_private_dir(&dir)?;
+    let endpoint = daemon_endpoint_path();
+    #[cfg(unix)]
+    {
+        for attempt in 0..2 {
+            match UnixListener::bind(&endpoint) {
+                Ok(listener) => {
+                    fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600))?;
+                    listener.set_nonblocking(true)?;
+                    return Ok((Box::new(UnixWrapper(listener)), true));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                    if probe_endpoint() {
+                        return Err(LensError::new(
+                            "daemon_running",
+                            "A Lens Browser daemon is already running on this endpoint.",
+                            EXIT_FAILURE,
+                        ));
+                    }
+                    let registry = read_json_if_exists::<Value>(&daemon_registry_path())?;
+                    if let Some(pid) = registry
+                        .as_ref()
+                        .and_then(|value| value.get("pid"))
+                        .and_then(Value::as_u64)
+                    {
+                        if process_alive(pid as u32) {
+                            return Err(LensError::new(
+                                "daemon_running",
+                                format!("Daemon pid {pid} still holds the endpoint lease."),
+                                EXIT_FAILURE,
+                            ));
+                        }
+                    }
+                    if attempt > 0 {
+                        return Err(LensError::new(
+                            "daemon_running",
+                            "Could not claim the daemon endpoint after stale cleanup.",
+                            EXIT_FAILURE,
+                        ));
+                    }
+                    let _ = remove_path(&endpoint);
+                    let _ = remove_path(&daemon_registry_path());
+                    let _ = remove_path(&daemon_token_path());
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        unreachable!()
+    }
+    #[cfg(windows)]
+    {
+        let _ = endpoint;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let port_file = daemon_endpoint_path();
+        fs::write(&port_file, addr.port().to_string())?;
+        return Ok((Box::new(TcpWrapper(listener)), false));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = endpoint;
+        Err(LensError::failure(
+            "unsupported_platform",
+            "Daemon endpoint is not supported on this platform.",
+        ))
+    }
+}
+
+trait ReadWriteListener: Send {
+    fn accept_connection(&self) -> std::io::Result<Option<Box<dyn ReadWrite>>>;
+}
+
+#[cfg(unix)]
+struct UnixWrapper(UnixListener);
+#[cfg(unix)]
+impl ReadWriteListener for UnixWrapper {
+    fn accept_connection(&self) -> std::io::Result<Option<Box<dyn ReadWrite>>> {
+        match self.0.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false)?;
+                Ok(Some(Box::new(stream)))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+#[cfg(windows)]
+struct TcpWrapper(TcpListener);
+#[cfg(windows)]
+impl ReadWriteListener for TcpWrapper {
+    fn accept_connection(&self) -> std::io::Result<Option<Box<dyn ReadWrite>>> {
+        match self.0.accept() {
+            Ok((stream, _)) => {
+                stream.set_nodelay(true)?;
+                Ok(Some(Box::new(stream)))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+pub fn probe_endpoint() -> bool {
+    if let Ok(stream) = connect_stream(500) {
+        drop(stream);
+        true
+    } else {
+        false
+    }
+}
+
+fn connect_stream(timeout_ms: u64) -> std::io::Result<Box<dyn ReadWrite>> {
+    let timeout = Duration::from_millis(timeout_ms);
+    #[cfg(unix)]
+    {
+        let path = daemon_endpoint_path();
+        let start = Instant::now();
+        loop {
+            match UnixStream::connect(&path) {
+                Ok(stream) => return Ok(Box::new(stream)),
+                Err(err) if start.elapsed() < timeout => {
+                    let _ = err;
+                    thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let port_file = daemon_endpoint_path();
+        let raw = fs::read_to_string(&port_file)?;
+        let port: u16 = raw.trim().parse().map_err(|_| std::io::Error::other("bad port"))?;
+        let addr = format!("127.0.0.1:{port}");
+        let start = Instant::now();
+        loop {
+            match TcpStream::connect(&addr) {
+                Ok(stream) => return Ok(Box::new(stream)),
+                Err(err) if start.elapsed() < timeout => {
+                    let _ = err;
+                    thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = timeout_ms;
+        Err(std::io::Error::other("unsupported"))
+    }
+}
+
+struct ActiveSession {
+    mode: String,
+    supervisor: Option<Child>,
+    state: Option<Value>,
+    started_at: String,
+    last_activity: u64,
+    supervisor_pid: Option<u32>,
+    child_pid: Option<u32>,
+}
+
+struct DaemonState {
+    profiles: ProfileStore,
+    sessions: SessionStore,
+    active: HashMap<String, ActiveSession>,
+    shutting_down: bool,
+    idle_timeout_ms: u64,
+    token: String,
+    daemon_id: String,
+    started_at: String,
+}
+
+fn read_line(stream: &mut dyn ReadWrite, buffer: &mut Vec<u8>) -> std::io::Result<Option<String>> {
+    loop {
+        if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=position).collect();
+            let text = String::from_utf8_lossy(&line[..line.len().saturating_sub(1)]).trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            return Ok(Some(text));
+        }
+        let mut chunk = [0u8; 4096];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            if buffer.is_empty() {
+                return Ok(None);
+            }
+            let text = String::from_utf8_lossy(buffer).trim().to_string();
+            buffer.clear();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(text));
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn write_json_line(stream: &mut dyn ReadWrite, value: &Value) {
+    if let Ok(mut text) = serde_json::to_string(value) {
+        text.push('\n');
+        let _ = stream.write_all(text.as_bytes());
+        let _ = stream.flush();
+    }
+}
+
+fn error_response(id: Value, err: &LensError) -> Value {
+    json!({
+        "id": id,
+        "ok": false,
+        "error": { "code": err.code, "message": err.message, "details": err.details }
+    })
+}
+
+fn state_info(state: &DaemonState) -> Value {
+    json!({
+        "daemonId": state.daemon_id,
+        "pid": std::process::id(),
+        "startedAt": state.started_at,
+        "endpoint": daemon_endpoint_path().display().to_string(),
+        "idleTimeoutMs": state.idle_timeout_ms,
+        "activeSessions": state.active.keys().cloned().collect::<Vec<_>>(),
+    })
+}
+
+fn spawn_supervisor(
+    lock_dir: &std::path::Path,
+    session_id: &str,
+    mode: &str,
+    profile: Option<&str>,
+) -> Result<(Child, Option<u32>, Option<u32>), LensError> {
+    let exe = std::env::current_exe()?;
+    let config = json!({
+        "lockDir": lock_dir.display().to_string(),
+        "sessionId": session_id,
+        "mode": mode,
+        "profile": profile,
+    });
+    let mut child = Command::new(exe)
+        .arg("__supervisor")
+        .env("LENS_SUPERVISOR_CONFIG", config.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child.stdout.take().ok_or_else(|| LensError::failure("supervisor_error", "No supervisor stdout."))?;
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut line = String::new();
+    let read = std::io::BufRead::read_line(&mut reader, &mut line)?;
+    if read == 0 {
+        let _ = child.kill();
+        return Err(LensError::failure("supervisor_exit", "Supervisor exited before becoming ready."));
+    }
+    let message: Value = serde_json::from_str(line.trim())
+        .map_err(|_| LensError::failure("supervisor_error", "Invalid supervisor handshake."))?;
+    match message.get("type").and_then(Value::as_str) {
+        Some("ready") => {
+            let supervisor_pid = message.get("pid").and_then(Value::as_u64).map(|value| value as u32);
+            let child_pid = message.get("childPid").and_then(Value::as_u64).map(|value| value as u32);
+            Ok((child, supervisor_pid, child_pid))
+        }
+        Some("error") => {
+            let _ = child.kill();
+            Err(LensError::failure(
+                message.get("code").and_then(Value::as_str).unwrap_or("supervisor_error"),
+                message.get("message").and_then(Value::as_str).unwrap_or("Supervisor failed."),
+            ))
+        }
+        _ => {
+            let _ = child.kill();
+            Err(LensError::failure("supervisor_error", "Unexpected supervisor handshake."))
+        }
+    }
+}
+
+fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -> Result<Value, LensError> {
+    let active = {
+        let mut guard = state.lock().unwrap();
+        let active = guard.active.remove(session_id);
+        if let Some(entry) = &active {
+            if save {
+                if let Some(value) = &entry.state {
+                    let _ = guard.sessions.save_state(session_id, value);
+                }
+            }
+            if let Ok(mut record) = guard.sessions.get(session_id) {
+                record.last_used_at = Some(now_rfc3339());
+                let _ = write_json_atomic(&guard.sessions.file_for(session_id)?, &record);
+            }
+        }
+        active
+    };
+    let Some(mut active) = active else {
+        return Ok(json!({ "sessionId": session_id, "running": false, "alreadyStopped": true }));
+    };
+    if let Some(mut child) = active.supervisor.take() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(b"stop\n");
+            let _ = stdin.flush();
+        }
+        let _ = child.wait();
+    }
+    Ok(json!({ "sessionId": session_id, "running": false, "alreadyStopped": false }))
+}
+
+fn handle_start(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    mode_override: Option<&str>,
+) -> Result<Value, LensError> {
+    let (record, chosen, lock_dir, existing_state) = {
+        let guard = state.lock().unwrap();
+        let mut record = guard.sessions.get(session_id)?;
+        let chosen = match mode_override {
+            Some(value) => {
+                if value != "headless" && value != "headed" {
+                    return Err(LensError::usage("invalid_mode", "Mode must be \"headless\" or \"headed\"."));
+                }
+                value.to_string()
+            }
+            None => record.mode.clone(),
+        };
+        if let Some(existing) = guard.active.get(session_id) {
+            if existing.mode != chosen {
+                return Err(LensError::failure(
+                    "session_mode_conflict",
+                    format!("Session \"{session_id}\" is already running in {} mode.", existing.mode),
+                ));
+            }
+            return Ok(json!({
+                "sessionId": session_id,
+                "mode": existing.mode,
+                "running": true,
+                "alreadyRunning": true,
+                "supervisorPid": existing.supervisor_pid,
+                "childPid": existing.child_pid,
+                "restoredState": existing.state,
+            }));
+        }
+        let lock_dir = if record.ephemeral {
+            guard.sessions.dir_for(session_id)?
+        } else {
+            guard.profiles.dir_for(record.profile.as_deref().unwrap_or_default())?
+        };
+        record.last_used_at = Some(now_rfc3339());
+        (record, chosen, lock_dir, ())
+    };
+    let _ = existing_state;
+    let profile_name = record.profile.clone();
+    let (child, supervisor_pid, child_pid) =
+        spawn_supervisor(&lock_dir, session_id, &chosen, profile_name.as_deref())?;
+    let started_at = now_rfc3339();
+    let restored = {
+        let guard = state.lock().unwrap();
+        guard.sessions.load_state(session_id)?
+    };
+    let mut record = record;
+    record.last_started_at = Some(started_at.clone());
+    record.last_used_at = Some(started_at.clone());
+    {
+        let guard = state.lock().unwrap();
+        write_json_atomic(&guard.sessions.file_for(session_id)?, &record)?;
+        let mut guard = guard;
+        guard.active.insert(
+            session_id.to_string(),
+            ActiveSession {
+                mode: chosen.clone(),
+                supervisor: Some(child),
+                state: restored.clone(),
+                started_at,
+                last_activity: epoch_ms(),
+                supervisor_pid,
+                child_pid,
+            },
+        );
+    }
+    Ok(json!({
+        "sessionId": session_id,
+        "mode": chosen,
+        "running": true,
+        "alreadyRunning": false,
+        "supervisorPid": supervisor_pid,
+        "childPid": child_pid,
+        "restoredState": restored,
+    }))
+}
+
+fn handle_method(
+    state: &Arc<Mutex<DaemonState>>,
+    method: &str,
+    params: &Value,
+) -> Result<Value, LensError> {
+    let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "status" => {
+            let guard = state.lock().unwrap();
+            Ok(state_info(&guard))
+        }
+        "session.list" => {
+            let guard = state.lock().unwrap();
+            let records = guard.sessions.list()?;
+            let sessions: Vec<Value> = records
+                .iter()
+                .map(|record| {
+                    let mut value = json!(record);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("running".to_string(), Value::Bool(guard.active.contains_key(&record.id)));
+                    }
+                    value
+                })
+                .collect();
+            Ok(json!({ "sessions": sessions }))
+        }
+        "session.status" => {
+            let guard = state.lock().unwrap();
+            let active = guard.active.get(session_id);
+            Ok(json!({
+                "sessionId": session_id,
+                "running": active.is_some(),
+                "active": active.map(|item| json!({
+                    "mode": item.mode,
+                    "startedAt": item.started_at,
+                    "supervisorPid": item.supervisor_pid,
+                    "childPid": item.child_pid,
+                })),
+            }))
+        }
+        "session.start" => handle_start(state, session_id, params.get("mode").and_then(Value::as_str)),
+        "session.stop" => stop_session(state, session_id, params.get("save").and_then(Value::as_bool).unwrap_or(true)),
+        "session.setState" => {
+            let mut guard = state.lock().unwrap();
+            let Some(active) = guard.active.get_mut(session_id) else {
+                return Err(LensError::failure(
+                    "session_not_running",
+                    format!("Session \"{session_id}\" is not running in this daemon."),
+                ));
+            };
+            active.state = params.get("state").cloned();
+            active.last_activity = epoch_ms();
+            Ok(json!({ "sessionId": session_id, "updated": true }))
+        }
+        "session.loadState" => {
+            let guard = state.lock().unwrap();
+            let state_value = guard.sessions.load_state(session_id)?;
+            Ok(json!({ "sessionId": session_id, "state": state_value }))
+        }
+        "shutdown" => {
+            let mut guard = state.lock().unwrap();
+            guard.shutting_down = true;
+            Ok(json!({ "stopping": true }))
+        }
+        other => Err(LensError::usage("unknown_method", format!("Unknown daemon method: {other}"))),
+    }
+}
+
+fn handle_connection(
+    state: Arc<Mutex<DaemonState>>,
+    mut stream: Box<dyn ReadWrite>,
+) {
+    let mut buffer: Vec<u8> = Vec::new();
+    let first = match read_line(&mut stream, &mut buffer) {
+        Ok(Some(line)) => line,
+        _ => return,
+    };
+    let hello: Value = match serde_json::from_str(&first) {
+        Ok(value) => value,
+        Err(_) => {
+            write_json_line(&mut stream, &json!({"id": null, "ok": false, "error": {"code": "bad_json", "message": "Invalid JSON."}}));
+            return;
+        }
+    };
+    let id = hello.get("id").cloned().unwrap_or(json!(0));
+    if hello.get("type").and_then(Value::as_str) != Some("hello") {
+        write_json_line(&mut stream, &json!({"id": id, "ok": false, "error": {"code": "unauthenticated", "message": "Expected hello."}}));
+        return;
+    }
+    let expected_token = { state.lock().unwrap().token.clone() };
+    let presented = hello.get("token").and_then(Value::as_str).unwrap_or("");
+    if !constant_time_eq(&expected_token, presented) {
+        write_json_line(&mut stream, &json!({"id": id, "ok": false, "error": {"code": "unauthenticated", "message": "Invalid daemon token."}}));
+        return;
+    }
+    if cfg!(unix) {
+        if let Some(uid) = own_uid() {
+            if let Some(claimed) = hello.get("uid").and_then(Value::as_u64) {
+                if claimed as u32 != uid {
+                    write_json_line(&mut stream, &json!({"id": id, "ok": false, "error": {"code": "peer_uid_mismatch", "message": "Peer uid does not match daemon uid."}}));
+                    return;
+                }
+            }
+            if let Some(pid) = hello.get("pid").and_then(Value::as_u64) {
+                if let Some(peer_uid) = claimed_peer_uid(pid as u32) {
+                    if peer_uid != uid {
+                        write_json_line(&mut stream, &json!({"id": id, "ok": false, "error": {"code": "peer_uid_mismatch", "message": "Peer process uid does not match daemon uid."}}));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    let info = { let guard = state.lock().unwrap(); state_info(&guard) };
+    write_json_line(&mut stream, &json!({"id": id, "ok": true, "result": info}));
+
+    loop {
+        let line = match read_line(&mut stream, &mut buffer) {
+            Ok(Some(line)) => line,
+            _ => break,
+        };
+        let message: Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(_) => {
+                write_json_line(&mut stream, &json!({"id": null, "ok": false, "error": {"code": "bad_json", "message": "Invalid JSON."}}));
+                continue;
+            }
+        };
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = message.get("params").cloned().unwrap_or(json!({}));
+        match handle_method(&state, method, &params) {
+            Ok(result) => write_json_line(&mut stream, &json!({"id": id, "ok": true, "result": result})),
+            Err(err) => write_json_line(&mut stream, &error_response(id, &err)),
+        }
+    }
+}
+
+pub fn run_daemon() -> Result<(), LensError> {
+    let idle_timeout_ms: u64 = std::env::var("LENS_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(30 * 60 * 1000);
+    let (listener, _is_unix) = bind_listener()?;
+    let token = random_token();
+    write_json_atomic(&daemon_token_path(), &json!({ "schemaVersion": 1, "token": token }))?;
+    let daemon_id_bytes: [u8; 8] = rand::random();
+    let daemon_id = format!(
+        "d_{}",
+        daemon_id_bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    );
+    let started_at = now_rfc3339();
+    write_json_atomic(
+        &daemon_registry_path(),
+        &json!({
+            "schemaVersion": REGISTRY_SCHEMA_VERSION,
+            "daemonId": daemon_id,
+            "pid": std::process::id(),
+            "startedAt": started_at,
+            "endpoint": daemon_endpoint_path().display().to_string(),
+        }),
+    )?;
+    let profiles = ProfileStore::new();
+    let sessions = SessionStore::with_store(crate::paths::sessions_root(), profiles.clone());
+    let state = Arc::new(Mutex::new(DaemonState {
+        profiles,
+        sessions,
+        active: HashMap::new(),
+        shutting_down: false,
+        idle_timeout_ms,
+        token,
+        daemon_id,
+        started_at,
+    }));
+
+    {
+        let reaper_state = state.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis((idle_timeout_ms / 8).clamp(25, 250)));
+            let now = epoch_ms();
+            let expired: Vec<String> = {
+                let guard = reaper_state.lock().unwrap();
+                guard
+                    .active
+                    .iter()
+                    .filter(|(_, active)| now.saturating_sub(active.last_activity) >= idle_timeout_ms)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            };
+            for id in expired {
+                let _ = stop_session(&reaper_state, &id, true);
+            }
+        });
+    }
+
+    loop {
+        let shutting_down = { state.lock().unwrap().shutting_down };
+        if shutting_down {
+            thread::sleep(Duration::from_millis(60));
+            break;
+        }
+        match listener.accept_connection() {
+            Ok(Some(stream)) => {
+                let state_clone = state.clone();
+                thread::spawn(move || handle_connection(state_clone, stream));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let active_ids: Vec<String> = {
+        let guard = state.lock().unwrap();
+        guard.active.keys().cloned().collect()
+    };
+    for id in active_ids {
+        let _ = stop_session(&state, &id, true);
+    }
+    let _ = remove_path(&daemon_endpoint_path());
+    let _ = remove_path(&daemon_token_path());
+    let _ = remove_path(&daemon_registry_path());
+    Ok(())
+}
+
+pub fn run_supervisor() -> i32 {
+    let config_text = std::env::var("LENS_SUPERVISOR_CONFIG").unwrap_or_else(|_| "{}".to_string());
+    let config: Value = serde_json::from_str(&config_text).unwrap_or_else(|_| json!({}));
+    let lock_dir = PathBuf::from(config.get("lockDir").and_then(Value::as_str).unwrap_or("."));
+    let session_id = config.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    let mode = config.get("mode").and_then(Value::as_str).unwrap_or("headless");
+    let profile = config.get("profile").and_then(Value::as_str);
+    let holder = json!({
+        "pid": std::process::id(),
+        "sessionId": session_id,
+        "mode": mode,
+        "profile": profile,
+        "startedAt": now_rfc3339(),
+        "supervisor": true,
+    });
+    let _lock = match crate::profile_lock::ProfileLock::acquire(&lock_dir, holder) {
+        Ok(lock) => lock,
+        Err(err) => {
+            println!("{}", json!({"type": "error", "code": err.code, "message": err.message}));
+            return 1;
+        }
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(err) => {
+            println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
+            return 1;
+        }
+    };
+    let mut child = match Command::new(exe)
+        .arg("__hold")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
+            return 1;
+        }
+    };
+    println!(
+        "{}",
+        json!({"type": "ready", "pid": std::process::id(), "childPid": child.id()})
+    );
+    let _ = std::io::stdout().flush();
+    let mut input = String::new();
+    loop {
+        input.clear();
+        match std::io::stdin().read_line(&mut input) {
+            Ok(0) => break,
+            Ok(_) => {
+                if input.trim() == "stop" {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(_lock);
+    0
+}
+
+pub struct DaemonClient {
+    stream: Box<dyn ReadWrite>,
+    buffer: Vec<u8>,
+    next_id: u64,
+    pub info: Value,
+}
+
+impl DaemonClient {
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, LensError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({ "id": id, "method": method, "params": params });
+        write_json_line(self.stream.as_mut(), &message);
+        let line = read_line(self.stream.as_mut(), &mut self.buffer)
+            .map_err(|err| LensError::failure("daemon_connection", err.to_string()))?
+            .ok_or_else(|| LensError::failure("daemon_connection", "Daemon connection closed."))?;
+        let response: Value = serde_json::from_str(&line)
+            .map_err(|err| LensError::failure("daemon_connection", err.to_string()))?;
+        if response.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(response.get("result").cloned().unwrap_or(Value::Null))
+        } else {
+            let error = response.get("error").cloned().unwrap_or(json!({}));
+            Err(LensError::new(
+                error.get("code").and_then(Value::as_str).unwrap_or("daemon_error"),
+                error.get("message").and_then(Value::as_str).unwrap_or("Daemon request failed."),
+                EXIT_FAILURE,
+            )
+            .with_details(error.get("details").cloned().unwrap_or(Value::Null)))
+        }
+    }
+}
+
+pub fn connect_daemon(timeout_ms: u64) -> Result<DaemonClient, LensError> {
+    let token_record = read_json_if_exists::<Value>(&daemon_token_path())?
+        .ok_or_else(|| LensError::failure("daemon_not_running", "Daemon token not found."))?;
+    let token = token_record
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LensError::failure("daemon_not_running", "Daemon token is malformed."))?;
+    let mut stream = connect_stream(timeout_ms)?;
+    let hello = json!({
+        "id": 0,
+        "type": "hello",
+        "token": token,
+        "pid": std::process::id(),
+        "uid": own_uid(),
+    });
+    write_json_line(stream.as_mut(), &hello);
+    let mut buffer = Vec::new();
+    let line = read_line(stream.as_mut(), &mut buffer)
+        .map_err(|err| LensError::failure("daemon_not_running", err.to_string()))?
+        .ok_or_else(|| LensError::failure("unauthenticated", "Daemon closed the connection."))?;
+    let response: Value = serde_json::from_str(&line)
+        .map_err(|err| LensError::failure("daemon_connection", err.to_string()))?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        let error = response.get("error").cloned().unwrap_or(json!({}));
+        return Err(LensError::new(
+            error.get("code").and_then(Value::as_str).unwrap_or("unauthenticated"),
+            error.get("message").and_then(Value::as_str).unwrap_or("Daemon authentication failed."),
+            EXIT_FAILURE,
+        ));
+    }
+    Ok(DaemonClient {
+        stream,
+        buffer,
+        next_id: 1,
+        info: response.get("result").cloned().unwrap_or(Value::Null),
+    })
+}
+
+pub fn wait_for_daemon(timeout_ms: u64) -> Result<DaemonClient, LensError> {
+    let started = Instant::now();
+    let mut last_error = None;
+    while started.elapsed() < Duration::from_millis(timeout_ms) {
+        match connect_daemon(400) {
+            Ok(client) => return Ok(client),
+            Err(err) => last_error = Some(err),
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(last_error.unwrap_or_else(|| LensError::failure("daemon_not_running", "Daemon did not start in time.")))
+}
+
+pub fn ensure_daemon() -> Result<DaemonClient, LensError> {
+    if let Ok(client) = connect_daemon(400) {
+        return Ok(client);
+    }
+    let exe = std::env::current_exe()?;
+    Command::new(exe)
+        .arg("__daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    wait_for_daemon(5000)
+}
+
+

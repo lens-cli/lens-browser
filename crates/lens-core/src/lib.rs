@@ -1,6 +1,7 @@
 pub mod approvals;
 pub mod authorization;
 pub mod authorized_runtime;
+pub mod daemon;
 pub mod engine_registry;
 pub mod error;
 pub mod fs_utils;
@@ -15,6 +16,7 @@ pub mod profile_archive;
 pub mod profile_lock;
 pub mod profile_store;
 pub mod router;
+pub mod runtime_paths;
 pub mod session_store;
 pub mod setup;
 pub mod vault;

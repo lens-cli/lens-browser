@@ -378,6 +378,7 @@ name = "lens-browser"
 version = "0.0.0"
 dependencies = [
  "lens-core",
+ "rand",
  "serde_json",
 ]
 
