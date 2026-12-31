@@ -462,3 +462,122 @@ pub fn cookies_set(cdp: &mut CdpClient, session: &str, cookie: &str) -> Result<V
     let result = cdp.evaluate(session, &expr)?;
     Ok(json!({ "cookies": result }))
 }
+
+
+pub fn wait_for_selector(cdp: &mut CdpClient, session: &str, selector: &str, timeout_ms: u64) -> Result<Value, LensError> {
+    let expr = format!("Boolean(document.querySelector({}))", json_string(selector));
+    let started = Instant::now();
+    loop {
+        let found = cdp
+            .evaluate(session, &expr)
+            .map(|value| value == Value::Bool(true))
+            .unwrap_or(false);
+        if found {
+            return Ok(json!({ "found": true, "selector": selector }));
+        }
+        if started.elapsed() >= Duration::from_millis(timeout_ms) {
+            return Err(LensError::new(
+                "wait_timeout",
+                format!("Selector did not appear before timeout: {selector}"),
+                EXIT_FAILURE,
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn wait_for_text(cdp: &mut CdpClient, session: &str, text: &str, timeout_ms: u64) -> Result<Value, LensError> {
+    let expr = format!(
+        "(document.body ? document.body.innerText : '').includes({})",
+        json_string(text)
+    );
+    let started = Instant::now();
+    loop {
+        let found = cdp
+            .evaluate(session, &expr)
+            .map(|value| value == Value::Bool(true))
+            .unwrap_or(false);
+        if found {
+            return Ok(json!({ "found": true, "text": text }));
+        }
+        if started.elapsed() >= Duration::from_millis(timeout_ms) {
+            return Err(LensError::new(
+                "wait_timeout",
+                format!("Text did not appear before timeout: {text}"),
+                EXIT_FAILURE,
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn network_requests(cdp: &mut CdpClient, session: &str) -> Result<Value, LensError> {
+    let _ = cdp.take_events();
+    cdp.send("Network.enable", json!({}), Some(session))?;
+    cdp.send("Page.reload", json!({}), Some(session))?;
+    thread::sleep(Duration::from_millis(500));
+    let _ = cdp.evaluate(session, "document.readyState");
+    thread::sleep(Duration::from_millis(150));
+    let _ = cdp.evaluate(session, "document.readyState");
+    let events = cdp.take_events();
+    let mut requests = Vec::new();
+    for event in events {
+        if event.get("method").and_then(Value::as_str) == Some("Network.requestWillBeSent") {
+            if let Some(request) = event.get("params").and_then(|p| p.get("request")) {
+                requests.push(json!({
+                    "url": request.get("url").cloned().unwrap_or(Value::Null),
+                    "method": request.get("method").cloned().unwrap_or(Value::Null),
+                    "type": event.get("params").and_then(|p| p.get("type")).cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+    }
+    Ok(json!({ "requests": requests }))
+}
+
+pub fn image_diff(path_a: &str, path_b: &str) -> Result<Value, LensError> {
+    fn decode(path: &str) -> Result<(u32, u32, Vec<u8>), LensError> {
+        let file = std::fs::File::open(path)
+            .map_err(|err| LensError::failure("image_read_failed", format!("Cannot open {path}: {err}")))?;
+        let decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut reader = decoder
+            .read_info()
+            .map_err(|err| LensError::failure("image_read_failed", format!("Invalid PNG {path}: {err}")))?;
+        let mut buffer = vec![0u8; reader.output_buffer_size()];
+        let info = reader
+            .next_frame(&mut buffer)
+            .map_err(|err| LensError::failure("image_read_failed", format!("Cannot decode {path}: {err}")))?;
+        let bytes = buffer[..info.buffer_size()].to_vec();
+        Ok((info.width, info.height, bytes))
+    }
+    let (wa, ha, da) = decode(path_a)?;
+    let (wb, hb, db) = decode(path_b)?;
+    if wa != wb || ha != hb {
+        return Ok(json!({
+            "sameSize": false,
+            "width": [wa, wb],
+            "height": [ha, hb],
+            "changed": true,
+        }));
+    }
+    let channels = if da.len() == (wa as usize * ha as usize * 4) { 4 } else { 3 };
+    let total = (wa as usize * ha as usize) as u64;
+    let mut diff_pixels: u64 = 0;
+    let max = da.len().min(db.len());
+    let mut index = 0;
+    while index + channels <= max {
+        if da[index..index + channels] != db[index..index + channels] {
+            diff_pixels += 1;
+        }
+        index += channels;
+    }
+    Ok(json!({
+        "sameSize": true,
+        "width": wa,
+        "height": ha,
+        "totalPixels": total,
+        "diffPixels": diff_pixels,
+        "ratio": if total == 0 { 0.0 } else { diff_pixels as f64 / total as f64 },
+        "changed": diff_pixels > 0,
+    }))
+}

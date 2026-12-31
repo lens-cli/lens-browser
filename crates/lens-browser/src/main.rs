@@ -26,7 +26,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             "--ephemeral" => {
                 value_flags.push(("ephemeral".to_string(), "true".to_string()));
             }
-            "--profile" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" => {
+            "--profile" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(LensError::usage("usage", format!("Flag {arg} requires a value.")));
                 };
@@ -234,6 +234,27 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
                 .ok_or_else(|| LensError::usage("usage", "page.cookies.set requires --profile <name>."))?;
             let mut client = ensure_daemon()?;
             client.request("page.cookies.set", json!({ "profile": profile, "cookie": cookie }))
+        }
+        "page.wait" | "page.wait-text" => {
+            let target = require(1, if command == "page.wait" { "selector" } else { "text" })?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(5000);
+            let mut client = ensure_daemon()?;
+            let key = if command == "page.wait" { "selector" } else { "text" };
+            client.request(command, json!({ "profile": profile, key: target, "timeoutMs": timeout_ms }))
+        }
+        "page.network" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.network requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.network", json!({ "profile": profile }))
+        }
+        "page.diff" => {
+            let a = require(1, "file-a")?;
+            let b = require(2, "file-b")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.diff", json!({ "a": a, "b": b }))
         }
         "page.get" => {
             let what = require(1, "what")?;

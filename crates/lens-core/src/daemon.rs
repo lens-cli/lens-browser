@@ -982,6 +982,42 @@ fn handle_method(
             cdp.close();
             Ok(json!({ "profile": profile, "cookies": result["cookies"] }))
         }
+        "page.wait" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::wait_for_selector(&mut cdp, &page_session, selector, timeout_ms)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "found": result["found"], "selector": selector }))
+        }
+        "page.wait-text" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::wait_for_text(&mut cdp, &page_session, text, timeout_ms)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "found": result["found"], "text": text }))
+        }
+        "page.network" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::network_requests(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "requests": result["requests"] }))
+        }
+        "page.diff" => {
+            let path_a = params.get("a").and_then(Value::as_str).unwrap_or("");
+            let path_b = params.get("b").and_then(Value::as_str).unwrap_or("");
+            crate::page::image_diff(path_a, path_b)
+        }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;

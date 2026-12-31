@@ -120,6 +120,10 @@ impl CdpClient {
             .map(str::to_string))
     }
 
+    pub fn take_events(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.events)
+    }
+
     pub fn close(mut self) {
         let _ = self.socket.close(None);
         let _ = self.socket.flush();
