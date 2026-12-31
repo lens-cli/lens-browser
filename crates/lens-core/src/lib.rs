@@ -11,10 +11,12 @@ pub mod mailbox;
 pub mod operations;
 pub mod origins;
 pub mod paths;
+pub mod profile_archive;
 pub mod profile_lock;
 pub mod profile_store;
 pub mod router;
 pub mod session_store;
+pub mod setup;
 pub mod vault;
 
 pub use approvals::{ApprovalDecision, ApprovalManager};

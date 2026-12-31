@@ -1,11 +1,12 @@
 use std::env;
 use std::process::ExitCode;
 
+use lens_core::setup::{install_engine_version, run_doctor, InstallOptions};
 use lens_core::{LensError, ProfileStore, SessionStore, EXIT_OK, EXIT_USAGE};
 use serde_json::json;
 
 fn usage() -> &'static str {
-    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nGlobal flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
+    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n\nGlobal flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
@@ -24,7 +25,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             "--ephemeral" => {
                 value_flags.push(("ephemeral".to_string(), "true".to_string()));
             }
-            "--profile" | "--mode" => {
+            "--profile" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(LensError::usage("usage", format!("Flag {arg} requires a value.")));
                 };
@@ -85,6 +86,23 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let id = require(1, "id")?;
             sessions.delete(&id, yes)
         }
+        "engine.install" | "engine.upgrade" => {
+            let source = flag("source")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --source <path>.")))?;
+            let version = flag("version")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --version <v>.")))?;
+            let api_version: u32 = match flag("api-version") {
+                Some(value) => value
+                    .parse()
+                    .map_err(|_| LensError::usage("usage", "--api-version must be a number."))?,
+                None => 1,
+            };
+            let mut options = InstallOptions::new(flag("engine").unwrap_or("lite"), version, std::path::Path::new(source));
+            options.expected_sha256 = flag("sha256");
+            options.api_version = api_version;
+            install_engine_version(options)
+        }
+        "doctor" => run_doctor(&profiles),
         other => Err(LensError::usage(
             "unknown_command",
             format!("Unknown command: {other}"),

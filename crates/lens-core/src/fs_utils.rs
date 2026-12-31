@@ -143,6 +143,53 @@ pub fn verify_private_permissions(path: &Path) -> Result<bool, LensError> {
     }
 }
 
+pub fn verify_private_tree(root: &Path) -> serde_json::Value {
+    let mut issues: Vec<serde_json::Value> = Vec::new();
+    fn walk(path: &Path, issues: &mut Vec<serde_json::Value>) {
+        let md = match fs::symlink_metadata(path) {
+            Ok(md) => md,
+            Err(err) => {
+                issues.push(serde_json::json!({
+                    "path": path.display().to_string(),
+                    "reason": err.to_string(),
+                }));
+                return;
+            }
+        };
+        if md.file_type().is_symlink() {
+            issues.push(serde_json::json!({
+                "path": path.display().to_string(),
+                "symlink": true,
+                "reason": "Refusing symlinked path in profile tree.",
+            }));
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let expected = if md.is_dir() { 0o700 } else { 0o600 };
+            let actual = md.permissions().mode() & 0o777;
+            if actual != expected {
+                issues.push(serde_json::json!({
+                    "path": path.display().to_string(),
+                    "mode": actual,
+                    "expected": expected,
+                }));
+            }
+        }
+        if md.is_dir() {
+            if let Ok(entries) = fs::read_dir(path) {
+                let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+                paths.sort();
+                for entry in paths {
+                    walk(&entry, issues);
+                }
+            }
+        }
+    }
+    walk(root, &mut issues);
+    serde_json::json!({ "ok": issues.is_empty(), "issues": issues })
+}
+
 pub fn ensure_private_tree(root: &Path) -> Result<(), LensError> {
     let md = fs::symlink_metadata(root)?;
     if md.file_type().is_symlink() {
