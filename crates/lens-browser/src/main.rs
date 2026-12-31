@@ -1,13 +1,17 @@
 use std::env;
 use std::process::ExitCode;
 
+mod mcp;
 use lens_core::daemon::{connect_daemon, ensure_daemon, run_daemon, run_supervisor};
 use lens_core::setup::{install_engine_version, run_doctor, InstallOptions};
 use lens_core::{LensError, ProfileStore, SessionStore, EXIT_OK, EXIT_USAGE};
 use serde_json::json;
 
 fn usage() -> &'static str {
-    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nGlobal flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
+    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP:
+  mcp                       Start the MCP server on stdio
+
+Global flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
@@ -345,6 +349,15 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("__supervisor") {
         return ExitCode::from(run_supervisor().clamp(0, 255) as u8);
+    }
+    if args.first().map(String::as_str) == Some("mcp") {
+        return match mcp::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{}", err.message);
+                ExitCode::from(err.exit_code.clamp(1, 255) as u8)
+            }
+        };
     }
     if args.first().map(String::as_str) == Some("__hold") {
         loop {
