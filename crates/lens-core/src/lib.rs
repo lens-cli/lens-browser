@@ -1,6 +1,10 @@
+pub mod approvals;
+pub mod authorization;
+pub mod authorized_runtime;
 pub mod engine_registry;
 pub mod error;
 pub mod fs_utils;
+pub mod identity;
 pub mod manifest;
 pub mod names;
 pub mod operations;
@@ -10,7 +14,11 @@ pub mod profile_store;
 pub mod router;
 pub mod session_store;
 
+pub use approvals::{ApprovalDecision, ApprovalManager};
+pub use authorization::{AuthorizationPolicy, Grant, Resource};
+pub use authorized_runtime::AuthorizedRuntime;
 pub use engine_registry::EngineRegistry;
+pub use identity::AgentIdentityStore;
 pub use error::{EXIT_FAILURE, EXIT_OK, EXIT_TIMEOUT, EXIT_UNSUPPORTED, EXIT_USAGE, LensError};
 pub use operations::{Effect, OperationRegistry};
 pub use profile_lock::ProfileLock;
