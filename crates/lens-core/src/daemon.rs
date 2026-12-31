@@ -303,6 +303,7 @@ struct ActiveSession {
     cdp_endpoint: Option<String>,
     page_target_id: Option<String>,
     refs: Value,
+    handoff: Option<Value>,
 }
 
 struct DaemonState {
@@ -459,6 +460,13 @@ fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -
         }
         let _ = child.wait();
     }
+    if let Ok(profile) = guard.sessions.get(session_id) {
+        if let Some(name) = profile.profile {
+            if let Ok(dir) = guard.profiles.dir_for(&name) {
+                let _ = remove_path(&dir.join("handoff.json"));
+            }
+        }
+    }
     drop(guard);
     Ok(json!({ "sessionId": session_id, "running": false, "alreadyStopped": false }))
 }
@@ -578,6 +586,7 @@ fn handle_start(
                 cdp_endpoint: cdp_endpoint.clone(),
                 page_target_id: None,
                 refs: Value::Null,
+                handoff: None,
             },
         );
     }
@@ -737,6 +746,175 @@ fn resolve_ref_selector(
                 format!("Unknown reference \"{reference}\". Take a fresh page.inspect snapshot."),
             )
         })
+}
+
+fn active_browser_session(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<String, LensError> {
+    let session_id = find_profile_session_id(state, profile)?
+        .ok_or_else(|| LensError::failure("browser_not_running", "No browser session for this profile."))?;
+    let has_browser = {
+        let guard = state.lock().unwrap();
+        guard
+            .active
+            .get(&session_id)
+            .and_then(|active| active.cdp_endpoint.as_ref())
+            .is_some()
+    };
+    if !has_browser {
+        return Err(LensError::failure(
+            "browser_not_running",
+            "Browser is not running for this profile.",
+        ));
+    }
+    Ok(session_id)
+}
+
+fn swap_browser_mode(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    profile: &str,
+    target_mode: &str,
+) -> Result<String, LensError> {
+    let (endpoint, child_pid, chrome_dir) = {
+        let guard = state.lock().unwrap();
+        let active = guard
+            .active
+            .get(session_id)
+            .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+        let endpoint = active
+            .cdp_endpoint
+            .clone()
+            .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+        let chrome_dir = guard.profiles.dir_for(profile)?.join("chrome");
+        (endpoint, active.child_pid, chrome_dir)
+    };
+    if let Ok(mut cdp) = crate::cdp::CdpClient::connect(&endpoint) {
+        let _ = cdp.send("Browser.close", json!({}), None);
+    }
+    if let Some(pid) = child_pid {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(3000) && process_alive(pid) {
+            thread::sleep(Duration::from_millis(50));
+        }
+    } else {
+        thread::sleep(Duration::from_millis(250));
+    }
+    ensure_private_dir(&chrome_dir)?;
+    let _ = fs::remove_file(chrome_dir.join("DevToolsActivePort"));
+    let args = crate::browser::chromium_launch_args(&chrome_dir, target_mode, &[]);
+    {
+        let mut guard = state.lock().unwrap();
+        let active = guard
+            .active
+            .get_mut(session_id)
+            .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+        let message = json!({ "cmd": "spawn", "args": args }).to_string();
+        if let Some(child) = active.supervisor.as_mut() {
+            if let Some(stdin) = child.stdin.as_mut() {
+                writeln!(stdin, "{message}")?;
+                stdin.flush()?;
+            }
+        }
+    }
+    let new_endpoint = crate::browser::read_devtools_endpoint(&chrome_dir, 15_000)?;
+    {
+        let mut guard = state.lock().unwrap();
+        if let Some(active) = guard.active.get_mut(session_id) {
+            active.cdp_endpoint = Some(new_endpoint.clone());
+            active.mode = target_mode.to_string();
+            active.child_pid = None;
+            active.page_target_id = None;
+            active.refs = Value::Null;
+            active.last_activity = epoch_ms();
+        }
+    }
+    Ok(new_endpoint)
+}
+
+fn start_handoff(
+    state: &Arc<Mutex<DaemonState>>,
+    profile: &str,
+    target_mode: &str,
+) -> Result<Value, LensError> {
+    if target_mode != "headed" && target_mode != "headless" {
+        return Err(LensError::usage("invalid_mode", "Mode must be \"headed\" or \"headless\"."));
+    }
+    let session_id = active_browser_session(state, profile)?;
+    let endpoint = swap_browser_mode(state, &session_id, profile, target_mode)?;
+    let started_at = now_rfc3339();
+    let journal = json!({
+        "schemaVersion": 1,
+        "state": if target_mode == "headed" { "headed" } else { "human_phase" },
+        "profile": profile,
+        "sessionId": session_id,
+        "mode": target_mode,
+        "startedAt": started_at,
+    });
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    write_json_atomic(&profile_dir.join("handoff.json"), &journal)?;
+    {
+        let mut guard = state.lock().unwrap();
+        if let Some(active) = guard.active.get_mut(&session_id) {
+            active.handoff = Some(journal);
+        }
+    }
+    Ok(json!({
+        "profile": profile,
+        "handoff": true,
+        "mode": target_mode,
+        "cdpEndpoint": endpoint,
+        "startedAt": started_at,
+    }))
+}
+
+fn complete_handoff(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Value, LensError> {
+    let session_id = active_browser_session(state, profile)?;
+    let in_handoff = {
+        let guard = state.lock().unwrap();
+        guard
+            .active
+            .get(&session_id)
+            .and_then(|active| active.handoff.as_ref())
+            .is_some()
+    };
+    if !in_handoff {
+        return Err(LensError::failure(
+            "handoff_not_active",
+            "No handoff is active for this profile.",
+        ));
+    }
+    let endpoint = swap_browser_mode(state, &session_id, profile, "headless")?;
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    let _ = remove_path(&profile_dir.join("handoff.json"));
+    {
+        let mut guard = state.lock().unwrap();
+        if let Some(active) = guard.active.get_mut(&session_id) {
+            active.handoff = None;
+        }
+    }
+    Ok(json!({
+        "profile": profile,
+        "resumed": true,
+        "mode": "headless",
+        "cdpEndpoint": endpoint,
+    }))
+}
+
+fn handoff_status(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Value, LensError> {
+    let session_id = find_profile_session_id(state, profile)?;
+    let handoff = session_id.and_then(|id| {
+        let guard = state.lock().unwrap();
+        guard.active.get(&id).and_then(|active| active.handoff.clone())
+    });
+    match handoff {
+        Some(value) => Ok(json!({ "profile": profile, "handoff": true, "state": value })),
+        None => Ok(json!({ "profile": profile, "handoff": false, "state": Value::Null })),
+    }
 }
 
 fn handle_method(
@@ -1165,6 +1343,19 @@ fn handle_method(
             cdp.close();
             Ok(json!({ "profile": profile, "messages": result["messages"], "errors": result["errors"] }))
         }
+        "browser.handoff" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("headed");
+            start_handoff(state, profile, mode)
+        }
+        "handoff.complete" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            complete_handoff(state, profile)
+        }
+        "handoff.status" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            handoff_status(state, profile)
+        }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
@@ -1473,34 +1664,35 @@ pub fn run_supervisor() -> i32 {
             return 1;
         }
     };
-    let mut command = match config.get("childCommand").and_then(Value::as_str) {
-        Some(program) => {
-            let mut cmd = Command::new(program);
-            if let Some(args) = config.get("childArgs").and_then(Value::as_array) {
-                for arg in args.iter().filter_map(Value::as_str) {
-                    cmd.arg(arg);
-                }
+    let child_program = config
+        .get("childCommand")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let spawn_child = |args: &[String]| -> Result<Child, std::io::Error> {
+        let mut command = match &child_program {
+            Some(program) => {
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                cmd
             }
-            cmd
-        }
-        None => match std::env::current_exe() {
-            Ok(exe) => {
-                let mut cmd = Command::new(exe);
+            None => {
+                let mut cmd = Command::new(std::env::current_exe()?);
                 cmd.arg("__hold");
                 cmd
             }
-            Err(err) => {
-                println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
-                return 1;
-            }
-        },
+        };
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
     };
-    let mut child = match command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let initial_args: Vec<String> = config
+        .get("childArgs")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let mut child = match spawn_child(&initial_args) {
         Ok(child) => child,
         Err(err) => {
             println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
@@ -1518,8 +1710,35 @@ pub fn run_supervisor() -> i32 {
         match std::io::stdin().read_line(&mut input) {
             Ok(0) => break,
             Ok(_) => {
-                if input.trim() == "stop" {
+                let line = input.trim();
+                if line == "stop" {
                     break;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(line) {
+                    if value.get("cmd").and_then(Value::as_str) == Some("spawn") {
+                        let args: Vec<String> = value
+                            .get("args")
+                            .and_then(Value::as_array)
+                            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        match spawn_child(&args) {
+                            Ok(new_child) => child = new_child,
+                            Err(_) => {
+                                // Leave no stale child; a failed swap keeps the lock owned.
+                                child = Command::new(std::env::current_exe().unwrap_or_else(|_| "false".into()))
+                                    .arg("__hold")
+                                    .stdin(Stdio::null())
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .spawn()
+                                    .unwrap_or_else(|_| {
+                                        Command::new("false").spawn().expect("spawn false")
+                                    });
+                            }
+                        }
+                    }
                 }
             }
             Err(_) => break,

@@ -314,6 +314,25 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("browser.start", json!({ "profile": profile, "mode": mode }))
         }
+        "browser.handoff" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "browser.handoff requires --profile <name>."))?;
+            let mode = flag("mode").unwrap_or("headed");
+            let mut client = ensure_daemon()?;
+            client.request("browser.handoff", json!({ "profile": profile, "mode": mode }))
+        }
+        "handoff.complete" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "handoff.complete requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("handoff.complete", json!({ "profile": profile }))
+        }
+        "handoff.status" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "handoff.status requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("handoff.status", json!({ "profile": profile }))
+        }
         "browser.stop" => {
             let profile = flag("profile")
                 .ok_or_else(|| LensError::usage("usage", "browser.stop requires --profile <name>."))?;
