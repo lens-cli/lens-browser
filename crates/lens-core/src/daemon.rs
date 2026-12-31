@@ -844,6 +844,77 @@ fn handle_method(
             cdp.close();
             Ok(json!({ "profile": profile, "direction": direction, "y": result["y"] }))
         }
+        "page.hover" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::hover_selector(&mut cdp, &page_session, &selector)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "hovered": true }))
+        }
+        "page.select" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let value = params.get("value").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::select_option(&mut cdp, &page_session, &selector, value)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "selected": result["selected"] }))
+        }
+        "page.check" | "page.uncheck" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let checked = method == "page.check";
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::set_checked(&mut cdp, &page_session, &selector, checked)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "checked": result["checked"] }))
+        }
+        "page.drag" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let from_ref = params.get("from").and_then(Value::as_str).unwrap_or("");
+            let to_ref = params.get("to").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let from_selector = resolve_ref_selector(state, &session_id, from_ref)?;
+            let to_selector = resolve_ref_selector(state, &session_id, to_ref)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::drag_selectors(&mut cdp, &page_session, &from_selector, &to_selector)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "from": from_ref, "to": to_ref, "dragged": true }))
+        }
+        "page.mouse" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::click_coords(&mut cdp, &page_session, x, y)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "clicked": true, "x": x, "y": y }))
+        }
+        "page.upload" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::upload_file(&mut cdp, &page_session, &selector, path)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "ref": reference, "uploaded": true }))
+        }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;

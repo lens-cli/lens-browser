@@ -275,3 +275,124 @@ pub fn scroll(cdp: &mut CdpClient, session: &str, direction: &str, amount: Optio
     let y = cdp.evaluate(session, "window.scrollY")?;
     Ok(json!({ "direction": direction, "y": y }))
 }
+
+
+pub fn hover_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Result<Value, LensError> {
+    let point = resolve_element(cdp, session, selector, "hover")?;
+    let x = point["x"].as_f64().unwrap_or(0.0);
+    let y = point["y"].as_f64().unwrap_or(0.0);
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseMoved", "x": x, "y": y }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "hovered": true, "x": x, "y": y }))
+}
+
+pub fn select_option(cdp: &mut CdpClient, session: &str, selector: &str, value: &str) -> Result<Value, LensError> {
+    let _ = resolve_element(cdp, session, selector, "select")?;
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el || el.tagName !== 'SELECT') return JSON.stringify({{ok:false, reason:'not_select'}}); const wanted = {value}; const options = Array.from(el.options); const option = options.find(o => o.value === wanted) || options.find(o => (o.textContent || '').trim() === wanted); if (!option) return JSON.stringify({{ok:false, reason:'option_not_found'}}); el.value = option.value; el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); return JSON.stringify({{ok:true, value: option.value}}); }})()",
+        selector = json_string(selector),
+        value = json_string(value),
+    );
+    let raw = evaluate_string(cdp, session, &expr)?;
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(LensError::failure(
+            "select_failed",
+            format!("Cannot select option: {}", parsed.get("reason").and_then(Value::as_str).unwrap_or("unknown")),
+        ));
+    }
+    Ok(json!({ "selected": parsed["value"] }))
+}
+
+pub fn set_checked(cdp: &mut CdpClient, session: &str, selector: &str, checked: bool) -> Result<Value, LensError> {
+    let _ = resolve_element(cdp, session, selector, "check")?;
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el || (el.tagName !== 'INPUT' || (el.type !== 'checkbox' && el.type !== 'radio'))) return JSON.stringify({{ok:false, reason:'not_checkable'}}); const target = {checked}; if (el.checked !== target) {{ el.click(); }} if (el.checked !== target) {{ el.checked = target; el.dispatchEvent(new Event('input', {{bubbles:true}})); el.dispatchEvent(new Event('change', {{bubbles:true}})); }} return JSON.stringify({{ok:true, checked: el.checked}}); }})()",
+        selector = json_string(selector),
+        checked = if checked { "true" } else { "false" },
+    );
+    let raw = evaluate_string(cdp, session, &expr)?;
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(LensError::failure(
+            "check_failed",
+            format!("Cannot set checked state: {}", parsed.get("reason").and_then(Value::as_str).unwrap_or("unknown")),
+        ));
+    }
+    Ok(json!({ "checked": parsed["checked"] }))
+}
+
+pub fn drag_selectors(cdp: &mut CdpClient, session: &str, from_selector: &str, to_selector: &str) -> Result<Value, LensError> {
+    let from = resolve_element(cdp, session, from_selector, "drag")?;
+    let to = resolve_element(cdp, session, to_selector, "drag")?;
+    let fx = from["x"].as_f64().unwrap_or(0.0);
+    let fy = from["y"].as_f64().unwrap_or(0.0);
+    let tx = to["x"].as_f64().unwrap_or(0.0);
+    let ty = to["y"].as_f64().unwrap_or(0.0);
+    cdp.send("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": fx, "y": fy }), Some(session))?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mousePressed", "x": fx, "y": fy, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    for step in 1..=5 {
+        let ratio = step as f64 / 5.0;
+        let x = fx + (tx - fx) * ratio;
+        let y = fy + (ty - fy) * ratio;
+        cdp.send(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y, "buttons": 1 }),
+            Some(session),
+        )?;
+        thread::sleep(Duration::from_millis(20));
+    }
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseReleased", "x": tx, "y": ty, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "dragged": true, "from": { "x": fx, "y": fy }, "to": { "x": tx, "y": ty } }))
+}
+
+pub fn click_coords(cdp: &mut CdpClient, session: &str, x: f64, y: f64) -> Result<Value, LensError> {
+    cdp.send("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y }), Some(session))?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    cdp.send(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "clicked": true, "x": x, "y": y }))
+}
+
+pub fn upload_file(cdp: &mut CdpClient, session: &str, selector: &str, path: &str) -> Result<Value, LensError> {
+    if !std::path::Path::new(path).exists() {
+        return Err(LensError::failure("file_not_found", format!("Upload file not found: {path}")));
+    }
+    let _ = resolve_element(cdp, session, selector, "upload")?;
+    let expr = format!("document.querySelector({})", json_string(selector));
+    let object_id = cdp.evaluate_remote_object(session, &expr)?;
+    let Some(object_id) = object_id else {
+        return Err(LensError::failure(
+            "stale_ref",
+            "Cannot upload: reference is stale. Take a fresh page.inspect snapshot.",
+        ));
+    };
+    cdp.send(
+        "DOM.setFileInputFiles",
+        json!({ "files": [path], "objectId": object_id }),
+        Some(session),
+    )?;
+    thread::sleep(Duration::from_millis(100));
+    Ok(json!({ "uploaded": true, "file": path }))
+}

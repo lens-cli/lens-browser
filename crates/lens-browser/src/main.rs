@@ -147,6 +147,52 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.scroll", json!({ "profile": profile, "direction": direction, "amount": amount }))
         }
+        "page.hover" => {
+            let reference = require(1, "ref")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.hover requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.hover", json!({ "profile": profile, "ref": reference }))
+        }
+        "page.select" => {
+            let reference = require(1, "ref")?;
+            let value = require(2, "value")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.select requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.select", json!({ "profile": profile, "ref": reference, "value": value }))
+        }
+        "page.check" | "page.uncheck" => {
+            let reference = require(1, "ref")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut client = ensure_daemon()?;
+            client.request(command, json!({ "profile": profile, "ref": reference }))
+        }
+        "page.drag" => {
+            let from = require(1, "from-ref")?;
+            let to = require(2, "to-ref")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.drag requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.drag", json!({ "profile": profile, "from": from, "to": to }))
+        }
+        "page.mouse" => {
+            let x: f64 = require(1, "x")?.parse().map_err(|_| LensError::usage("usage", "x must be a number."))?;
+            let y: f64 = require(2, "y")?.parse().map_err(|_| LensError::usage("usage", "y must be a number."))?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.mouse requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.mouse", json!({ "profile": profile, "x": x, "y": y }))
+        }
+        "page.upload" => {
+            let reference = require(1, "ref")?;
+            let path = require(2, "file")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.upload requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.upload", json!({ "profile": profile, "ref": reference, "path": path }))
+        }
         "page.get" => {
             let what = require(1, "what")?;
             let profile = flag("profile")

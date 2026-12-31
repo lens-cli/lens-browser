@@ -107,6 +107,19 @@ impl CdpClient {
             .unwrap_or(Value::Null))
     }
 
+    pub fn evaluate_remote_object(&mut self, session_id: &str, expression: &str) -> Result<Option<String>, LensError> {
+        let result = self.send(
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": false }),
+            Some(session_id),
+        )?;
+        Ok(result
+            .get("result")
+            .and_then(|value| value.get("objectId"))
+            .and_then(Value::as_str)
+            .map(str::to_string))
+    }
+
     pub fn close(mut self) {
         let _ = self.socket.close(None);
         let _ = self.socket.flush();
