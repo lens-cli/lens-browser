@@ -11,7 +11,7 @@
     "lens-browser": "bin/lens-browser.js"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test",
     "baseline": "node scripts/run-baseline.mjs"
   },
   "files": [
