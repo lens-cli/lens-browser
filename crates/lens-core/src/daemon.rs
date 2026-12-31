@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
-use std::net::{TcpListener, TcpStream};
+use crate::win_pipe::{connect_pipe, PipeListener};
 
 use serde_json::{Value, json};
 
@@ -38,9 +39,19 @@ pub fn daemon_registry_path() -> PathBuf {
 }
 
 pub fn daemon_endpoint_path() -> PathBuf {
-    if cfg!(windows) {
-        runtime_dir().join("daemon.port")
-    } else {
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "user".to_string());
+        let safe: String = user
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') { ch } else { '_' })
+            .collect();
+        return PathBuf::from(format!("\\\\.\\pipe\\lens-daemon-{safe}"));
+    }
+    #[cfg(not(windows))]
+    {
         runtime_dir().join("daemon.sock")
     }
 }
@@ -68,6 +79,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+#[allow(dead_code)]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -113,7 +125,7 @@ fn claimed_peer_uid(pid: u32) -> Option<u32> {
     String::from_utf8_lossy(&output.stdout).trim().lines().next()?.trim().parse().ok()
 }
 
-fn bind_listener() -> Result<(Box<dyn ReadWriteListener>, bool), LensError> {
+fn bind_listener() -> Result<Box<dyn ReadWriteListener>, LensError> {
     let dir = runtime_dir();
     ensure_private_dir(&dir)?;
     let endpoint = daemon_endpoint_path();
@@ -124,7 +136,7 @@ fn bind_listener() -> Result<(Box<dyn ReadWriteListener>, bool), LensError> {
                 Ok(listener) => {
                     fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o600))?;
                     listener.set_nonblocking(true)?;
-                    return Ok((Box::new(UnixWrapper(listener)), true));
+                    return Ok(Box::new(UnixWrapper(listener)));
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
                     if probe_endpoint() {
@@ -166,13 +178,31 @@ fn bind_listener() -> Result<(Box<dyn ReadWriteListener>, bool), LensError> {
     }
     #[cfg(windows)]
     {
-        let _ = endpoint;
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        listener.set_nonblocking(true)?;
-        let addr = listener.local_addr()?;
-        let port_file = daemon_endpoint_path();
-        fs::write(&port_file, addr.port().to_string())?;
-        return Ok((Box::new(TcpWrapper(listener)), false));
+        let endpoint_name = endpoint.to_string_lossy().to_string();
+        for attempt in 0..2 {
+            match PipeListener::bind(&endpoint_name) {
+                Ok(listener) => return Ok(Box::new(WindowsPipeListener(listener))),
+                Err(code) => {
+                    if probe_endpoint() {
+                        return Err(LensError::new(
+                            "daemon_running",
+                            "A Lens Browser daemon is already running on this endpoint.",
+                            EXIT_FAILURE,
+                        ));
+                    }
+                    if attempt > 0 {
+                        return Err(LensError::new(
+                            "daemon_running",
+                            format!("Could not claim the named pipe endpoint (error {code})."),
+                            EXIT_FAILURE,
+                        ));
+                    }
+                    let _ = remove_path(&daemon_registry_path());
+                    let _ = remove_path(&daemon_token_path());
+                }
+            }
+        }
+        unreachable!()
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -184,7 +214,7 @@ fn bind_listener() -> Result<(Box<dyn ReadWriteListener>, bool), LensError> {
     }
 }
 
-trait ReadWriteListener: Send {
+trait ReadWriteListener: Send + Sync {
     fn accept_connection(&self) -> std::io::Result<Option<Box<dyn ReadWrite>>>;
 }
 
@@ -205,18 +235,12 @@ impl ReadWriteListener for UnixWrapper {
 }
 
 #[cfg(windows)]
-struct TcpWrapper(TcpListener);
+struct WindowsPipeListener(PipeListener);
 #[cfg(windows)]
-impl ReadWriteListener for TcpWrapper {
+impl ReadWriteListener for WindowsPipeListener {
     fn accept_connection(&self) -> std::io::Result<Option<Box<dyn ReadWrite>>> {
-        match self.0.accept() {
-            Ok((stream, _)) => {
-                stream.set_nodelay(true)?;
-                Ok(Some(Box::new(stream)))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(err) => Err(err),
-        }
+        let stream = self.0.accept()?;
+        Ok(Some(Box::new(stream)))
     }
 }
 
@@ -249,22 +273,10 @@ fn connect_stream(timeout_ms: u64) -> std::io::Result<Box<dyn ReadWrite>> {
     }
     #[cfg(windows)]
     {
-        let port_file = daemon_endpoint_path();
-        let raw = fs::read_to_string(&port_file)?;
-        let port: u16 = raw.trim().parse().map_err(|_| std::io::Error::other("bad port"))?;
-        let addr = format!("127.0.0.1:{port}");
-        let start = Instant::now();
-        loop {
-            match TcpStream::connect(&addr) {
-                Ok(stream) => return Ok(Box::new(stream)),
-                Err(err) if start.elapsed() < timeout => {
-                    let _ = err;
-                    thread::sleep(Duration::from_millis(25));
-                    continue;
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        let _ = timeout;
+        let name = daemon_endpoint_path().to_string_lossy().to_string();
+        let stream = connect_pipe(&name, timeout_ms)?;
+        return Ok(Box::new(stream));
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -653,7 +665,7 @@ pub fn run_daemon() -> Result<(), LensError> {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(30 * 60 * 1000);
-    let (listener, _is_unix) = bind_listener()?;
+    let listener = Arc::new(bind_listener()?);
     let token = random_token();
     write_json_atomic(&daemon_token_path(), &json!({ "schemaVersion": 1, "token": token }))?;
     let daemon_id_bytes: [u8; 8] = rand::random();
@@ -705,19 +717,34 @@ pub fn run_daemon() -> Result<(), LensError> {
         });
     }
 
+    let (sender, receiver) = std::sync::mpsc::channel::<Box<dyn ReadWrite>>();
+    {
+        let listener = listener.clone();
+        thread::spawn(move || loop {
+            match listener.accept_connection() {
+                Ok(Some(stream)) => {
+                    if sender.send(stream).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        });
+    }
     loop {
         let shutting_down = { state.lock().unwrap().shutting_down };
         if shutting_down {
             thread::sleep(Duration::from_millis(60));
             break;
         }
-        match listener.accept_connection() {
-            Ok(Some(stream)) => {
+        match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok(stream) => {
                 let state_clone = state.clone();
                 thread::spawn(move || handle_connection(state_clone, stream));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => thread::sleep(Duration::from_millis(20)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     let active_ids: Vec<String> = {

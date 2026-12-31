@@ -171,5 +171,7 @@ fn verify_reports_loose_permissions_and_symlinks() {
             "invalid_profile_path"
         );
     }
+    #[cfg(not(unix))]
+    let _ = dir;
     fs::remove_dir_all(&root).unwrap();
 }

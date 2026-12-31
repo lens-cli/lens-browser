@@ -1,13 +1,15 @@
 use std::fs;
+#[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lens_core::daemon::{
-    daemon_endpoint_path, daemon_registry_path, daemon_token_path, wait_for_daemon,
-};
+#[cfg(unix)]
+use lens_core::daemon::{daemon_endpoint_path, daemon_token_path};
+use lens_core::daemon::{daemon_registry_path, wait_for_daemon};
+#[cfg(unix)]
 use lens_core::fs_utils::verify_private_permissions;
 use lens_core::ProfileLock;
 use lens_core::ProfileStore;
@@ -63,13 +65,21 @@ fn wait_until<F: FnMut() -> bool>(timeout_ms: u64, mut predicate: F) -> bool {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}")])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+            .unwrap_or(false)
+    } else {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
 }
 
 #[test]

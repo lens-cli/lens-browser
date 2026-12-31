@@ -20,6 +20,8 @@ pub mod runtime_paths;
 pub mod session_store;
 pub mod setup;
 pub mod vault;
+#[cfg(windows)]
+pub mod win_pipe;
 
 pub use approvals::{ApprovalDecision, ApprovalManager};
 pub use authorization::{AuthorizationPolicy, Grant, Resource};
