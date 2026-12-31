@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { connectDaemon, spawnDaemonProcess, waitForDaemon } from '../src/daemon-client.js';
 import { ProfileLock } from '../src/profile-lock.js';
@@ -12,6 +15,16 @@ import { daemonEndpoint, daemonRegistryPath, daemonTokenPath, runtimeDir } from 
 import { makeTempHome, modeOf } from './helpers.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
+const cliBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/lens-browser.js');
+
+async function runCli(args) {
+  const { stdout } = await execFileAsync(process.execPath, [cliBin, ...args], {
+    env: { ...process.env, LENS_HOME: home.dir },
+    encoding: 'utf8',
+  });
+  return JSON.parse(stdout);
+}
 
 let home;
 let daemons;
@@ -147,6 +160,28 @@ describe('daemon endpoint trust and singleton', () => {
     const info = await client.request('status');
     assert.notEqual(info.daemonId, 'd_stale');
     assert.notEqual(info.pid, 999999);
+    client.close();
+  });
+});
+
+describe('daemon CLI connect and close', () => {
+  test('daemon.connect attaches to the running daemon and daemon.close shuts it down cleanly', async () => {
+    const { client } = await startDaemon();
+    const daemonPid = client.info.pid;
+    const connected = await runCli(['daemon.connect', '--json']);
+    assert.equal(connected.connected, true);
+    assert.equal(connected.daemon.daemonId, client.info.daemonId);
+    const closed = await runCli(['daemon.close', '--json']);
+    assert.equal(closed.stopping, true);
+    const exited = await waitFor(async () => {
+      try {
+        process.kill(daemonPid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    }, { timeoutMs: 5000 });
+    assert.equal(exited, true);
     client.close();
   });
 });

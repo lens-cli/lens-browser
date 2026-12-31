@@ -93,6 +93,7 @@ export class DaemonServer {
     this.token = null;
     this.server = null;
     this.sessionsActive = new Map();
+    this.connections = new Set();
     this.idleTimer = null;
     this.daemonId = `d_${crypto.randomBytes(8).toString('hex')}`;
     this.startedAt = null;
@@ -158,6 +159,8 @@ export class DaemonServer {
   #handleConnection(socket) {
     let buffer = '';
     let authenticated = false;
+    this.connections.add(socket);
+    socket.once('close', () => this.connections.delete(socket));
     socket.setEncoding('utf8');
     socket.on('data', (chunk) => {
       buffer += chunk;
@@ -421,8 +424,15 @@ export class DaemonServer {
       await this.#stopSession(active.sessionId, { save: true }).catch(() => {});
     }
     if (this.server) {
-      await new Promise((resolve) => this.server.close(() => resolve()));
+      const server = this.server;
       this.server = null;
+      const closed = new Promise((resolve) => server.close(() => resolve()));
+      const destroyTimer = setTimeout(() => {
+        for (const socket of this.connections) socket.destroy();
+        this.connections.clear();
+      }, 25);
+      await closed;
+      clearTimeout(destroyTimer);
     }
     if (process.platform !== 'win32') {
       await removePath(this.endpoint);
