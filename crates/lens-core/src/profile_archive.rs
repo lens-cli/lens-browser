@@ -16,7 +16,7 @@ use crate::profile_store::{PROFILE_SCHEMA_VERSION, Profile, ProfileStore};
 
 pub const EXPORT_FORMAT: &str = "lens-profile";
 pub const EXPORT_FORMAT_VERSION: u32 = 1;
-const TRANSIENT_FILES: &[&str] = &["lock", "lock.sock"];
+const TRANSIENT_FILES: &[&str] = &["lock", "lock.meta", "lock.sock"];
 
 fn safe_relative_path(raw: &str) -> Result<PathBuf, LensError> {
     if raw.is_empty() || Path::new(raw).is_absolute() || raw.contains('\0') {

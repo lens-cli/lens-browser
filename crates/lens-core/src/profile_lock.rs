@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -18,9 +18,13 @@ impl ProfileLock {
         profile_dir.join("lock")
     }
 
-    fn read_holder_from(path: &Path) -> Option<Value> {
+    pub fn meta_file(profile_dir: &Path) -> PathBuf {
+        profile_dir.join("lock.meta")
+    }
+
+    fn read_holder_from(profile_dir: &Path) -> Option<Value> {
         let mut raw = String::new();
-        File::open(path).ok()?.read_to_string(&mut raw).ok()?;
+        File::open(Self::meta_file(profile_dir)).ok()?.read_to_string(&mut raw).ok()?;
         serde_json::from_str(&raw).ok()
     }
 
@@ -29,7 +33,7 @@ impl ProfileLock {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
@@ -43,7 +47,7 @@ impl ProfileLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                let holder = Self::read_holder_from(&path).unwrap_or(Value::Null);
+                let holder = Self::read_holder_from(profile_dir).unwrap_or(Value::Null);
                 return Err(
                     LensError::failure("profile_locked", "Profile is already active.")
                         .with_details(json!({ "holder": holder })),
@@ -58,10 +62,21 @@ impl ProfileLock {
         }
         let payload = serde_json::to_string(&holder)
             .map_err(|err| LensError::failure("json_error", err.to_string()))?;
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(payload.as_bytes())?;
-        file.sync_all()?;
+        // Holder metadata lives beside the lock file: Windows file locks are
+        // mandatory, so another handle cannot read the locked file's contents.
+        let meta_path = Self::meta_file(profile_dir);
+        let mut meta = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&meta_path)?;
+        meta.write_all(payload.as_bytes())?;
+        meta.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&meta_path, fs::Permissions::from_mode(0o600))?;
+        }
         Ok(Self {
             file,
             _path: path,
@@ -84,7 +99,7 @@ impl ProfileLock {
                 let _ = file.unlock();
                 Ok(None)
             }
-            Err(TryLockError::WouldBlock) => Ok(Some(Self::read_holder_from(&path).unwrap_or(Value::Null))),
+            Err(TryLockError::WouldBlock) => Ok(Some(Self::read_holder_from(profile_dir).unwrap_or(Value::Null))),
             Err(TryLockError::Error(_)) => Ok(None),
         }
     }
