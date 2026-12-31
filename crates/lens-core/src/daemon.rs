@@ -649,7 +649,28 @@ fn ensure_page_target(
         return Ok(target_id);
     }
     let mut cdp = crate::cdp::CdpClient::connect(endpoint)?;
-    let (target_id, _session) = cdp.new_page("about:blank")?;
+    let existing_page = cdp
+        .send("Target.getTargets", json!({}), None)
+        .ok()
+        .and_then(|result| {
+            result
+                .get("targetInfos")
+                .and_then(Value::as_array)
+                .and_then(|infos| {
+                    infos
+                        .iter()
+                        .find(|info| info.get("type").and_then(Value::as_str) == Some("page"))
+                        .and_then(|info| info.get("targetId").and_then(Value::as_str))
+                        .map(str::to_string)
+                })
+        });
+    let target_id = match existing_page {
+        Some(target) => target,
+        None => {
+            let (target, _session) = cdp.new_page("about:blank")?;
+            target
+        }
+    };
     cdp.close();
     {
         let mut guard = state.lock().unwrap();
@@ -1017,6 +1038,123 @@ fn handle_method(
             let path_a = params.get("a").and_then(Value::as_str).unwrap_or("");
             let path_b = params.get("b").and_then(Value::as_str).unwrap_or("");
             crate::page::image_diff(path_a, path_b)
+        }
+        "tab.list" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let current = {
+                let guard = state.lock().unwrap();
+                guard.active.get(&session_id).and_then(|active| active.page_target_id.clone())
+            };
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let result = cdp.send("Target.getTargets", json!({}), None)?;
+            cdp.close();
+            let mut tabs = Vec::new();
+            if let Some(infos) = result.get("targetInfos").and_then(Value::as_array) {
+                for info in infos {
+                    if info.get("type").and_then(Value::as_str) == Some("page") {
+                        let target_id = info.get("targetId").and_then(Value::as_str).unwrap_or("").to_string();
+                        tabs.push(json!({
+                            "targetId": target_id,
+                            "url": info.get("url"),
+                            "title": info.get("title"),
+                            "current": current.as_deref() == Some(target_id.as_str()),
+                        }));
+                    }
+                }
+            }
+            Ok(json!({ "profile": profile, "tabs": tabs }))
+        }
+        "tab.new" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("about:blank");
+            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let created = cdp.send("Target.createTarget", json!({ "url": url }), None)?;
+            cdp.close();
+            let target_id = created
+                .get("targetId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| LensError::failure("cdp_error", "No targetId returned."))?
+                .to_string();
+            {
+                let mut guard = state.lock().unwrap();
+                if let Some(active) = guard.active.get_mut(&session_id) {
+                    active.page_target_id = Some(target_id.clone());
+                }
+            }
+            Ok(json!({ "profile": profile, "targetId": target_id, "url": url }))
+        }
+        "tab.switch" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let target_id = params.get("targetId").and_then(Value::as_str).unwrap_or("");
+            if target_id.is_empty() {
+                return Err(LensError::usage("usage", "tab.switch requires a targetId."));
+            }
+            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let targets = cdp.send("Target.getTargets", json!({}), None)?;
+            cdp.close();
+            let exists = targets
+                .get("targetInfos")
+                .and_then(Value::as_array)
+                .map(|infos| {
+                    infos.iter().any(|info| {
+                        info.get("type").and_then(Value::as_str) == Some("page")
+                            && info.get("targetId").and_then(Value::as_str) == Some(target_id)
+                    })
+                })
+                .unwrap_or(false);
+            if !exists {
+                return Err(LensError::failure(
+                    "tab_not_found",
+                    format!("No page target with id {target_id}."),
+                ));
+            }
+            {
+                let mut guard = state.lock().unwrap();
+                if let Some(active) = guard.active.get_mut(&session_id) {
+                    active.page_target_id = Some(target_id.to_string());
+                }
+            }
+            Ok(json!({ "profile": profile, "targetId": target_id }))
+        }
+        "tab.close" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, current) = active_page_for_profile(state, profile)?;
+            let target_id = params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or(current);
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let closed = cdp.send("Target.closeTarget", json!({ "targetId": target_id }), None)?;
+            cdp.close();
+            let is_current = {
+                let guard = state.lock().unwrap();
+                guard
+                    .active
+                    .get(&session_id)
+                    .and_then(|active| active.page_target_id.clone())
+                    .as_deref()
+                    == Some(target_id.as_str())
+            };
+            if is_current {
+                let mut guard = state.lock().unwrap();
+                if let Some(active) = guard.active.get_mut(&session_id) {
+                    active.page_target_id = None;
+                }
+            }
+            Ok(json!({ "profile": profile, "targetId": target_id, "closed": closed["success"] != false }))
+        }
+        "page.console" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::console_messages(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "messages": result["messages"], "errors": result["errors"] }))
         }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");

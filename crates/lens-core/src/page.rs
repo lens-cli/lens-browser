@@ -581,3 +581,69 @@ pub fn image_diff(path_a: &str, path_b: &str) -> Result<Value, LensError> {
         "changed": diff_pixels > 0,
     }))
 }
+
+pub fn console_messages(cdp: &mut CdpClient, session: &str) -> Result<Value, LensError> {
+    let _ = cdp.take_events();
+    cdp.send("Runtime.enable", json!({}), Some(session))?;
+    cdp.send("Log.enable", json!({}), Some(session))?;
+    cdp.send("Page.reload", json!({}), Some(session))?;
+    thread::sleep(Duration::from_millis(500));
+    let _ = cdp.evaluate(session, "document.readyState");
+    thread::sleep(Duration::from_millis(150));
+    let _ = cdp.evaluate(session, "document.readyState");
+    let events = cdp.take_events();
+    let mut messages = Vec::new();
+    let mut errors = Vec::new();
+    for event in events {
+        match event.get("method").and_then(Value::as_str) {
+            Some("Runtime.consoleAPICalled") => {
+                let params = event.get("params").cloned().unwrap_or(Value::Null);
+                let kind = params.get("type").and_then(Value::as_str).unwrap_or("log").to_string();
+                let text = params
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|args| {
+                        args.iter()
+                            .map(|arg| {
+                                arg.get("value")
+                                    .map(|value| match value {
+                                        Value::String(text) => text.clone(),
+                                        other => other.to_string(),
+                                    })
+                                    .or_else(|| arg.get("description").and_then(Value::as_str).map(str::to_string))
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                messages.push(json!({ "level": kind, "text": text }));
+                if kind == "error" || kind == "assert" {
+                    errors.push(json!({ "level": kind, "text": messages.last().unwrap()["text"].clone() }));
+                }
+            }
+            Some("Runtime.exceptionThrown") => {
+                let text = event
+                    .get("params")
+                    .and_then(|params| params.get("exceptionDetails"))
+                    .and_then(|details| details.get("exception"))
+                    .and_then(|exception| exception.get("description"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Uncaught exception")
+                    .to_string();
+                errors.push(json!({ "level": "exception", "text": text }));
+            }
+            Some("Log.entryAdded") => {
+                let entry = event.get("params").and_then(|params| params.get("entry")).cloned().unwrap_or(Value::Null);
+                let level = entry.get("level").and_then(Value::as_str).unwrap_or("info").to_string();
+                let text = entry.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                messages.push(json!({ "level": level, "text": text }));
+                if level == "error" {
+                    errors.push(json!({ "level": "error", "text": text }));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(json!({ "messages": messages, "errors": errors }))
+}

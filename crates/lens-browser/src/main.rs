@@ -256,6 +256,39 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.diff", json!({ "a": a, "b": b }))
         }
+        "page.console" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.console requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.console", json!({ "profile": profile }))
+        }
+        "tab.list" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "tab.list requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("tab.list", json!({ "profile": profile }))
+        }
+        "tab.new" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "tab.new requires --profile <name>."))?;
+            let url = positional.get(1).cloned().unwrap_or_else(|| "about:blank".to_string());
+            let mut client = ensure_daemon()?;
+            client.request("tab.new", json!({ "profile": profile, "url": url }))
+        }
+        "tab.switch" => {
+            let target_id = require(1, "targetId")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "tab.switch requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("tab.switch", json!({ "profile": profile, "targetId": target_id }))
+        }
+        "tab.close" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "tab.close requires --profile <name>."))?;
+            let target_id = positional.get(1).cloned();
+            let mut client = ensure_daemon()?;
+            client.request("tab.close", json!({ "profile": profile, "targetId": target_id }))
+        }
         "page.get" => {
             let what = require(1, "what")?;
             let profile = flag("profile")
