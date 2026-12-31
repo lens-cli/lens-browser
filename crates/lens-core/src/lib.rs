@@ -13,6 +13,7 @@ pub mod profile_lock;
 pub mod profile_store;
 pub mod router;
 pub mod session_store;
+pub mod vault;
 
 pub use approvals::{ApprovalDecision, ApprovalManager};
 pub use authorization::{AuthorizationPolicy, Grant, Resource};
