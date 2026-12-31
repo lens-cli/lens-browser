@@ -915,6 +915,73 @@ fn handle_method(
             cdp.close();
             Ok(json!({ "profile": profile, "ref": reference, "uploaded": true }))
         }
+        "page.screenshot" | "page.pdf" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", format!("{method} requires a path.")));
+            }
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = if method == "page.screenshot" {
+                crate::page::screenshot(&mut cdp, &page_session, path)?
+            } else {
+                crate::page::pdf(&mut cdp, &page_session, path)?
+            };
+            cdp.close();
+            Ok(json!({ "profile": profile, "file": result["file"], "bytes": result["bytes"] }))
+        }
+        "page.eval" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let expression = params.get("expression").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let value = crate::page::eval_json(&mut cdp, &page_session, expression)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "value": value }))
+        }
+        "page.storage.get" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let value = crate::page::storage_get(&mut cdp, &page_session, key)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "key": key, "value": value }))
+        }
+        "page.storage.set" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+            let value = params.get("value").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            crate::page::storage_set(&mut cdp, &page_session, key, value)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "key": key, "set": true }))
+        }
+        "page.cookies.get" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::cookies_get(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "cookies": result["cookies"] }))
+        }
+        "page.cookies.set" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let cookie = params.get("cookie").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::cookies_set(&mut cdp, &page_session, cookie)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "cookies": result["cookies"] }))
+        }
         "page.text" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;

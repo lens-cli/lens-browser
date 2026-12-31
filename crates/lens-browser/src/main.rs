@@ -193,6 +193,48 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.upload", json!({ "profile": profile, "ref": reference, "path": path }))
         }
+        "page.screenshot" | "page.pdf" => {
+            let path = require(1, "file")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut client = ensure_daemon()?;
+            client.request(command, json!({ "profile": profile, "path": path }))
+        }
+        "page.eval" => {
+            let expression = require(1, "expr")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.eval requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.eval", json!({ "profile": profile, "expression": expression }))
+        }
+        "page.storage.get" => {
+            let key = require(1, "key")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.storage.get requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.storage.get", json!({ "profile": profile, "key": key }))
+        }
+        "page.storage.set" => {
+            let key = require(1, "key")?;
+            let value = require(2, "value")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.storage.set requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.storage.set", json!({ "profile": profile, "key": key, "value": value }))
+        }
+        "page.cookies.get" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.cookies.get requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.cookies.get", json!({ "profile": profile }))
+        }
+        "page.cookies.set" => {
+            let cookie = require(1, "cookie")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.cookies.set requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.cookies.set", json!({ "profile": profile, "cookie": cookie }))
+        }
         "page.get" => {
             let what = require(1, "what")?;
             let profile = flag("profile")

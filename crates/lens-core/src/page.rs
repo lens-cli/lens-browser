@@ -396,3 +396,69 @@ pub fn upload_file(cdp: &mut CdpClient, session: &str, selector: &str, path: &st
     thread::sleep(Duration::from_millis(100));
     Ok(json!({ "uploaded": true, "file": path }))
 }
+
+pub fn screenshot(cdp: &mut CdpClient, session: &str, path: &str) -> Result<Value, LensError> {
+    let result = cdp.send("Page.captureScreenshot", json!({ "format": "png" }), Some(session))?;
+    let data = result
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LensError::failure("capture_failed", "Screenshot returned no data."))?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+        .map_err(|err| LensError::failure("capture_failed", format!("Invalid screenshot data: {err}")))?;
+    let target = std::path::Path::new(path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(target, &bytes)?;
+    Ok(json!({ "file": path, "bytes": bytes.len() }))
+}
+
+pub fn pdf(cdp: &mut CdpClient, session: &str, path: &str) -> Result<Value, LensError> {
+    let result = cdp.send(
+        "Page.printToPDF",
+        json!({ "printBackground": true }),
+        Some(session),
+    )?;
+    let data = result
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LensError::failure("capture_failed", "PDF returned no data."))?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+        .map_err(|err| LensError::failure("capture_failed", format!("Invalid PDF data: {err}")))?;
+    let target = std::path::Path::new(path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(target, &bytes)?;
+    Ok(json!({ "file": path, "bytes": bytes.len() }))
+}
+
+pub fn eval_json(cdp: &mut CdpClient, session: &str, expression: &str) -> Result<Value, LensError> {
+    cdp.evaluate(session, expression)
+}
+
+pub fn storage_get(cdp: &mut CdpClient, session: &str, key: &str) -> Result<Value, LensError> {
+    let expr = format!("localStorage.getItem({})", json_string(key));
+    Ok(cdp.evaluate(session, &expr)?)
+}
+
+pub fn storage_set(cdp: &mut CdpClient, session: &str, key: &str, value: &str) -> Result<Value, LensError> {
+    let expr = format!("(() => {{ localStorage.setItem({}, {}); return true; }})()", json_string(key), json_string(value));
+    cdp.evaluate(session, &expr)?;
+    Ok(json!({ "key": key, "set": true }))
+}
+
+pub fn cookies_get(cdp: &mut CdpClient, session: &str) -> Result<Value, LensError> {
+    let cookie = cdp.evaluate(session, "document.cookie")?;
+    Ok(json!({ "cookies": cookie }))
+}
+
+pub fn cookies_set(cdp: &mut CdpClient, session: &str, cookie: &str) -> Result<Value, LensError> {
+    let expr = format!("(() => {{ document.cookie = {}; return document.cookie; }})()", json_string(cookie));
+    let result = cdp.evaluate(session, &expr)?;
+    Ok(json!({ "cookies": result }))
+}
