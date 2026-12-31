@@ -48,7 +48,12 @@ pub fn daemon_endpoint_path() -> PathBuf {
             .chars()
             .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') { ch } else { '_' })
             .collect();
-        return PathBuf::from(format!("\\\\.\\pipe\\lens-daemon-{safe}"));
+        let scope = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(runtime_dir().to_string_lossy().as_bytes());
+            digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>()
+        };
+        return PathBuf::from(format!("\\\\.\\pipe\\lens-daemon-{safe}-{scope}"));
     }
     #[cfg(not(windows))]
     {

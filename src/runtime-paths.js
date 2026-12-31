@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { lensHome } from './paths.js';
@@ -18,7 +19,8 @@ export function daemonEndpoint() {
   const dir = runtimeDir();
   if (process.platform === 'win32') {
     const user = (process.env.USERNAME ?? process.env.USER ?? 'user').replace(/[^A-Za-z0-9_.-]/g, '_');
-    return `\\\\.\\pipe\\lens-daemon-${user}`;
+    const scope = crypto.createHash('sha256').update(dir).digest('hex').slice(0, 12);
+    return `\\\\.\\pipe\\lens-daemon-${user}-${scope}`;
   }
   return path.join(dir, 'daemon.sock');
 }
