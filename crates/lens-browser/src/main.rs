@@ -104,6 +104,19 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             install_engine_version(options)
         }
         "doctor" => run_doctor(&profiles),
+        "browser.start" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "browser.start requires --profile <name>."))?;
+            let mode = flag("mode").unwrap_or("headless");
+            let mut client = ensure_daemon()?;
+            client.request("browser.start", json!({ "profile": profile, "mode": mode }))
+        }
+        "browser.stop" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "browser.stop requires --profile <name>."))?;
+            let mut client = connect_daemon(1000)?;
+            client.request("browser.stop", json!({ "profile": profile }))
+        }
         "daemon.connect" => {
             let mut client = ensure_daemon()?;
             let info = client.request("status", json!({}))?;

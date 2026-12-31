@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -298,6 +297,7 @@ struct ActiveSession {
     last_activity: u64,
     supervisor_pid: Option<u32>,
     child_pid: Option<u32>,
+    cdp_endpoint: Option<String>,
 }
 
 struct DaemonState {
@@ -370,14 +370,19 @@ fn spawn_supervisor(
     session_id: &str,
     mode: &str,
     profile: Option<&str>,
+    browser: Option<(&str, &[String])>,
 ) -> Result<(Child, Option<u32>, Option<u32>), LensError> {
     let exe = std::env::current_exe()?;
-    let config = json!({
+    let mut config = json!({
         "lockDir": lock_dir.display().to_string(),
         "sessionId": session_id,
         "mode": mode,
         "profile": profile,
     });
+    if let Some((command, args)) = browser {
+        config["childCommand"] = json!(command);
+        config["childArgs"] = json!(args);
+    }
     let mut child = Command::new(exe)
         .arg("__supervisor")
         .env("LENS_SUPERVISOR_CONFIG", config.to_string())
@@ -430,6 +435,12 @@ fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -
         record.last_used_at = Some(now_rfc3339());
         let _ = write_json_atomic(&guard.sessions.file_for(session_id)?, &record);
     }
+    if let Some(endpoint) = &active.cdp_endpoint {
+        if let Ok(mut cdp) = crate::cdp::CdpClient::connect(endpoint) {
+            let _ = cdp.send("Browser.close", json!({}), None);
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
     if let Some(mut child) = active.supervisor.take() {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(b"stop\n");
@@ -445,8 +456,9 @@ fn handle_start(
     state: &Arc<Mutex<DaemonState>>,
     session_id: &str,
     mode_override: Option<&str>,
+    launch_browser: bool,
 ) -> Result<Value, LensError> {
-    let (record, chosen, lock_dir, existing_state) = {
+    let (record, chosen, lock_dir, chrome_dir) = {
         let guard = state.lock().unwrap();
         let mut record = guard.sessions.get(session_id)?;
         let chosen = match mode_override {
@@ -473,6 +485,7 @@ fn handle_start(
                 "supervisorPid": existing.supervisor_pid,
                 "childPid": existing.child_pid,
                 "restoredState": existing.state,
+                "cdpEndpoint": existing.cdp_endpoint,
             }));
         }
         let lock_dir = if record.ephemeral {
@@ -480,13 +493,55 @@ fn handle_start(
         } else {
             guard.profiles.dir_for(record.profile.as_deref().unwrap_or_default())?
         };
+        let chrome_dir = if launch_browser {
+            if record.ephemeral {
+                return Err(LensError::usage(
+                    "invalid_session",
+                    "Browser launch requires a profile-bound session.",
+                ));
+            }
+            Some(guard.profiles.dir_for(record.profile.as_deref().unwrap_or_default())?.join("chrome"))
+        } else {
+            None
+        };
         record.last_used_at = Some(now_rfc3339());
-        (record, chosen, lock_dir, ())
+        (record, chosen, lock_dir, chrome_dir)
     };
-    let _ = existing_state;
     let profile_name = record.profile.clone();
+    let browser_config = if let Some(chrome_dir) = &chrome_dir {
+        let binary = crate::setup::find_chromium_binary().ok_or_else(|| {
+            LensError::failure(
+                "chromium_not_found",
+                "No Chromium/Chrome binary found. Set CHROMIUM_PATH or CHROME_PATH.",
+            )
+        })?;
+        ensure_private_dir(chrome_dir)?;
+        let _ = fs::remove_file(chrome_dir.join("DevToolsActivePort"));
+        let args = crate::browser::chromium_launch_args(chrome_dir, &chosen, &[]);
+        Some((binary.to_string_lossy().to_string(), args))
+    } else {
+        None
+    };
+    let browser_ref = browser_config
+        .as_ref()
+        .map(|(command, args)| (command.as_str(), args.as_slice()));
     let (child, supervisor_pid, child_pid) =
-        spawn_supervisor(&lock_dir, session_id, &chosen, profile_name.as_deref())?;
+        spawn_supervisor(&lock_dir, session_id, &chosen, profile_name.as_deref(), browser_ref)?;
+    let cdp_endpoint = if let Some(chrome_dir) = &chrome_dir {
+        match crate::browser::read_devtools_endpoint(chrome_dir, 15_000) {
+            Ok(endpoint) => Some(endpoint),
+            Err(err) => {
+                let mut child = child;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(b"stop\n");
+                }
+                let _ = child.wait();
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
     let started_at = now_rfc3339();
     let restored = {
         let guard = state.lock().unwrap();
@@ -509,6 +564,7 @@ fn handle_start(
                 last_activity: epoch_ms(),
                 supervisor_pid,
                 child_pid,
+                cdp_endpoint: cdp_endpoint.clone(),
             },
         );
     }
@@ -520,6 +576,7 @@ fn handle_start(
         "supervisorPid": supervisor_pid,
         "childPid": child_pid,
         "restoredState": restored,
+        "cdpEndpoint": cdp_endpoint,
     }))
 }
 
@@ -560,11 +617,59 @@ fn handle_method(
                     "startedAt": item.started_at,
                     "supervisorPid": item.supervisor_pid,
                     "childPid": item.child_pid,
+                    "cdpEndpoint": item.cdp_endpoint,
                 })),
             }))
         }
-        "session.start" => handle_start(state, session_id, params.get("mode").and_then(Value::as_str)),
+        "session.start" => handle_start(state, session_id, params.get("mode").and_then(Value::as_str), false),
         "session.stop" => stop_session(state, session_id, params.get("save").and_then(Value::as_bool).unwrap_or(true)),
+        "browser.start" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            if profile.is_empty() {
+                return Err(LensError::usage("usage", "browser.start requires a profile."));
+            }
+            let mode = params.get("mode").and_then(Value::as_str).unwrap_or("headless");
+            let session_id = {
+                let guard = state.lock().unwrap();
+                guard.profiles.get(profile)?;
+                let existing = guard
+                    .sessions
+                    .list()?
+                    .into_iter()
+                    .find(|record| !record.ephemeral && record.profile.as_deref() == Some(profile));
+                match existing {
+                    Some(record) => record.id,
+                    None => guard.sessions.create_with_owner(Some(profile), false, mode, None)?.id,
+                }
+            };
+            let mut result = handle_start(state, &session_id, Some(mode), true)?;
+            if let Some(object) = result.as_object_mut() {
+                object.insert("profile".to_string(), json!(profile));
+            }
+            Ok(result)
+        }
+        "browser.stop" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            if profile.is_empty() {
+                return Err(LensError::usage("usage", "browser.stop requires a profile."));
+            }
+            let session_id = {
+                let guard = state.lock().unwrap();
+                guard
+                    .sessions
+                    .list()?
+                    .into_iter()
+                    .find(|record| !record.ephemeral && record.profile.as_deref() == Some(profile))
+                    .map(|record| record.id)
+            };
+            match session_id {
+                Some(id) => {
+                    let result = stop_session(state, &id, true)?;
+                    Ok(json!({ "profile": profile, "stopped": result["alreadyStopped"] != true, "session": result }))
+                }
+                None => Ok(json!({ "profile": profile, "stopped": false })),
+            }
+        }
         "session.setState" => {
             let mut guard = state.lock().unwrap();
             let Some(active) = guard.active.get_mut(session_id) else {
@@ -783,15 +888,29 @@ pub fn run_supervisor() -> i32 {
             return 1;
         }
     };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(err) => {
-            println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
-            return 1;
+    let mut command = match config.get("childCommand").and_then(Value::as_str) {
+        Some(program) => {
+            let mut cmd = Command::new(program);
+            if let Some(args) = config.get("childArgs").and_then(Value::as_array) {
+                for arg in args.iter().filter_map(Value::as_str) {
+                    cmd.arg(arg);
+                }
+            }
+            cmd
         }
+        None => match std::env::current_exe() {
+            Ok(exe) => {
+                let mut cmd = Command::new(exe);
+                cmd.arg("__hold");
+                cmd
+            }
+            Err(err) => {
+                println!("{}", json!({"type": "error", "code": "supervisor_error", "message": err.to_string()}));
+                return 1;
+            }
+        },
     };
-    let mut child = match Command::new(exe)
-        .arg("__hold")
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

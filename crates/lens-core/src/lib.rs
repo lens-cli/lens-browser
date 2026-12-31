@@ -1,6 +1,8 @@
 pub mod approvals;
 pub mod authorization;
 pub mod authorized_runtime;
+pub mod browser;
+pub mod cdp;
 pub mod daemon;
 pub mod engine_registry;
 pub mod error;
@@ -26,6 +28,8 @@ pub mod win_pipe;
 pub use approvals::{ApprovalDecision, ApprovalManager};
 pub use authorization::{AuthorizationPolicy, Grant, Resource};
 pub use authorized_runtime::AuthorizedRuntime;
+pub use browser::BrowserProcess;
+pub use cdp::CdpClient;
 pub use engine_registry::EngineRegistry;
 pub use identity::AgentIdentityStore;
 pub use error::{EXIT_FAILURE, EXIT_OK, EXIT_TIMEOUT, EXIT_UNSUPPORTED, EXIT_USAGE, LensError};

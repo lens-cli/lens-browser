@@ -286,7 +286,7 @@ pub fn install_engine_version_at(root: &Path, options: InstallOptions<'_>) -> Re
     result
 }
 
-fn find_chromium_binary() -> Option<PathBuf> {
+pub fn find_chromium_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     for var in ["CHROMIUM_PATH", "CHROME_PATH"] {
         if let Ok(value) = std::env::var(var) {
