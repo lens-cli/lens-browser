@@ -416,25 +416,20 @@ fn spawn_supervisor(
 }
 
 fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -> Result<Value, LensError> {
-    let active = {
-        let mut guard = state.lock().unwrap();
-        let active = guard.active.remove(session_id);
-        if let Some(entry) = &active {
-            if save {
-                if let Some(value) = &entry.state {
-                    let _ = guard.sessions.save_state(session_id, value);
-                }
-            }
-            if let Ok(mut record) = guard.sessions.get(session_id) {
-                record.last_used_at = Some(now_rfc3339());
-                let _ = write_json_atomic(&guard.sessions.file_for(session_id)?, &record);
-            }
-        }
-        active
-    };
+    let mut guard = state.lock().unwrap();
+    let active = guard.active.remove(session_id);
     let Some(mut active) = active else {
         return Ok(json!({ "sessionId": session_id, "running": false, "alreadyStopped": true }));
     };
+    if save {
+        if let Some(value) = &active.state {
+            let _ = guard.sessions.save_state(session_id, value);
+        }
+    }
+    if let Ok(mut record) = guard.sessions.get(session_id) {
+        record.last_used_at = Some(now_rfc3339());
+        let _ = write_json_atomic(&guard.sessions.file_for(session_id)?, &record);
+    }
     if let Some(mut child) = active.supervisor.take() {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(b"stop\n");
@@ -442,6 +437,7 @@ fn stop_session(state: &Arc<Mutex<DaemonState>>, session_id: &str, save: bool) -
         }
         let _ = child.wait();
     }
+    drop(guard);
     Ok(json!({ "sessionId": session_id, "running": false, "alreadyStopped": false }))
 }
 

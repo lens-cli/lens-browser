@@ -11,7 +11,8 @@
     "lens-browser": "bin/lens-browser.js"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-timeout=45000",
+    "test:daemon": "node --test test/daemon.manual.js",
     "baseline": "node scripts/run-baseline.mjs"
   },
   "files": [
