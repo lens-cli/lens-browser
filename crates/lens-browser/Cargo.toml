@@ -1,0 +1,13 @@
+[package]
+name = "lens-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lens-browser"
+path = "src/main.rs"
+
+[dependencies]
+lens-core = { path = "../lens-core" }
+serde_json = "1"
