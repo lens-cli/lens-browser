@@ -298,6 +298,8 @@ struct ActiveSession {
     supervisor_pid: Option<u32>,
     child_pid: Option<u32>,
     cdp_endpoint: Option<String>,
+    page_target_id: Option<String>,
+    refs: Value,
 }
 
 struct DaemonState {
@@ -565,6 +567,8 @@ fn handle_start(
                 supervisor_pid,
                 child_pid,
                 cdp_endpoint: cdp_endpoint.clone(),
+                page_target_id: None,
+                refs: Value::Null,
             },
         );
     }
@@ -578,6 +582,107 @@ fn handle_start(
         "restoredState": restored,
         "cdpEndpoint": cdp_endpoint,
     }))
+}
+
+fn find_profile_session_id(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Option<String>, LensError> {
+    let guard = state.lock().unwrap();
+    guard.profiles.get(profile)?;
+    Ok(guard
+        .sessions
+        .list()?
+        .into_iter()
+        .find(|record| !record.ephemeral && record.profile.as_deref() == Some(profile))
+        .map(|record| record.id))
+}
+
+fn ensure_browser_for_profile(
+    state: &Arc<Mutex<DaemonState>>,
+    profile: &str,
+    mode: &str,
+) -> Result<(String, String), LensError> {
+    let session_id = match find_profile_session_id(state, profile)? {
+        Some(id) => id,
+        None => {
+            let guard = state.lock().unwrap();
+            guard.sessions.create_with_owner(Some(profile), false, mode, None)?.id
+        }
+    };
+    let existing = {
+        let guard = state.lock().unwrap();
+        guard.active.get(&session_id).and_then(|active| active.cdp_endpoint.clone())
+    };
+    if let Some(endpoint) = existing {
+        return Ok((session_id, endpoint));
+    }
+    let result = handle_start(state, &session_id, Some(mode), true)?;
+    let endpoint = result
+        .get("cdpEndpoint")
+        .and_then(Value::as_str)
+        .ok_or_else(|| LensError::failure("browser_start_failed", "Browser did not report a CDP endpoint."))?
+        .to_string();
+    Ok((session_id, endpoint))
+}
+
+fn attach_page(cdp: &mut crate::cdp::CdpClient, target_id: &str) -> Result<String, LensError> {
+    let attached = cdp.send(
+        "Target.attachToTarget",
+        json!({ "targetId": target_id, "flatten": true }),
+        None,
+    )?;
+    attached
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| LensError::failure("cdp_error", "No sessionId returned when attaching to target."))
+}
+
+fn ensure_page_target(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    endpoint: &str,
+) -> Result<String, LensError> {
+    let existing = {
+        let guard = state.lock().unwrap();
+        guard.active.get(session_id).and_then(|active| active.page_target_id.clone())
+    };
+    if let Some(target_id) = existing {
+        return Ok(target_id);
+    }
+    let mut cdp = crate::cdp::CdpClient::connect(endpoint)?;
+    let (target_id, _session) = cdp.new_page("about:blank")?;
+    cdp.close();
+    {
+        let mut guard = state.lock().unwrap();
+        if let Some(active) = guard.active.get_mut(session_id) {
+            active.page_target_id = Some(target_id.clone());
+        }
+    }
+    Ok(target_id)
+}
+
+fn active_page_for_profile(
+    state: &Arc<Mutex<DaemonState>>,
+    profile: &str,
+) -> Result<(String, String, String), LensError> {
+    let session_id = find_profile_session_id(state, profile)?
+        .ok_or_else(|| LensError::failure("browser_not_running", "No browser session for this profile."))?;
+    let (endpoint, target_id) = {
+        let guard = state.lock().unwrap();
+        let active = guard
+            .active
+            .get(&session_id)
+            .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+        let endpoint = active
+            .cdp_endpoint
+            .clone()
+            .ok_or_else(|| LensError::failure("browser_not_running", "Browser is not running for this profile."))?;
+        (endpoint, active.page_target_id.clone())
+    };
+    let target_id = match target_id {
+        Some(target) => target,
+        None => ensure_page_target(state, &session_id, &endpoint)?,
+    };
+    Ok((session_id, endpoint, target_id))
 }
 
 fn handle_method(
@@ -647,6 +752,88 @@ fn handle_method(
                 object.insert("profile".to_string(), json!(profile));
             }
             Ok(result)
+        }
+        "page.open" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            if profile.is_empty() || url.is_empty() {
+                return Err(LensError::usage("usage", "page.open requires profile and url."));
+            }
+            let (session_id, endpoint) = ensure_browser_for_profile(state, profile, "headless")?;
+            let target_id = ensure_page_target(state, &session_id, &endpoint)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "url": info["url"], "title": info["title"] }))
+        }
+        "page.text" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let text = crate::page::page_text(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "text": text }))
+        }
+        "page.inspect" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let snap = crate::page::snapshot(&mut cdp, &page_session)?;
+            cdp.close();
+            {
+                let mut guard = state.lock().unwrap();
+                if let Some(active) = guard.active.get_mut(&session_id) {
+                    active.refs = snap.get("refs").cloned().unwrap_or(Value::Null);
+                    active.last_activity = epoch_ms();
+                }
+            }
+            Ok(json!({ "profile": profile, "tree": snap["tree"], "refs": snap["refs"] }))
+        }
+        "page.get" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let what = params.get("what").and_then(Value::as_str).unwrap_or("url");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let value = crate::page::get_value(&mut cdp, &page_session, what)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "what": what, "value": value }))
+        }
+        "page.find" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let matches = crate::page::find(&mut cdp, &page_session, query)?;
+            cdp.close();
+            Ok(json!({ "profile": profile, "matches": matches["matches"] }))
+        }
+        "page.back" | "page.forward" | "page.reload" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            match method {
+                "page.reload" => {
+                    cdp.send("Page.reload", json!({}), Some(&page_session))?;
+                }
+                "page.back" => {
+                    cdp.evaluate(&page_session, "history.back(); true")?;
+                }
+                _ => {
+                    cdp.evaluate(&page_session, "history.forward(); true")?;
+                }
+            }
+            thread::sleep(Duration::from_millis(250));
+            crate::page::wait_ready(&mut cdp, &page_session, 10_000)?;
+            let info = cdp.evaluate(&page_session, "JSON.stringify({ url: location.href, title: document.title })")?;
+            let parsed: Value = serde_json::from_str(info.as_str().unwrap_or("{}")).unwrap_or(Value::Null);
+            cdp.close();
+            Ok(json!({ "profile": profile, "url": parsed["url"], "title": parsed["title"] }))
         }
         "browser.stop" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");

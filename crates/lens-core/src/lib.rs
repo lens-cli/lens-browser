@@ -13,6 +13,7 @@ pub mod names;
 pub mod mailbox;
 pub mod operations;
 pub mod origins;
+pub mod page;
 pub mod paths;
 pub mod profile_archive;
 pub mod profile_lock;

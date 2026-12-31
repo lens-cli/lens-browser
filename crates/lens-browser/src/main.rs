@@ -104,6 +104,33 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             install_engine_version(options)
         }
         "doctor" => run_doctor(&profiles),
+        "page.open" => {
+            let url = require(1, "url")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.open requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.open", json!({ "profile": profile, "url": url }))
+        }
+        "page.text" | "page.inspect" | "page.back" | "page.forward" | "page.reload" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut client = ensure_daemon()?;
+            client.request(command, json!({ "profile": profile }))
+        }
+        "page.get" => {
+            let what = require(1, "what")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.get requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.get", json!({ "profile": profile, "what": what }))
+        }
+        "page.find" => {
+            let query = require(1, "query")?;
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "page.find requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("page.find", json!({ "profile": profile, "query": query }))
+        }
         "browser.start" => {
             let profile = flag("profile")
                 .ok_or_else(|| LensError::usage("usage", "browser.start requires --profile <name>."))?;
