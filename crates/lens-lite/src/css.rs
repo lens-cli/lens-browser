@@ -36,7 +36,7 @@ pub struct ComputedStyle {
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub selectors: Vec<String>,
-    pub declarations: Vec<(String, String)>,
+    pub declarations: Vec<(String, String, bool)>,
     pub order: usize,
 }
 
@@ -45,20 +45,39 @@ pub struct StyleSheet {
     pub rules: Vec<Rule>,
 }
 
-fn parse_declarations(text: &str) -> Vec<(String, String)> {
+fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
     for part in text.split(';') {
         let Some((raw_name, raw_value)) = part.split_once(':') else { continue };
         let name = raw_name.trim().to_ascii_lowercase();
         let mut value = raw_value.trim().to_string();
+        let mut important = false;
         if value.to_ascii_lowercase().ends_with("!important") {
             let len = value.len();
             value = value[..len - "!important".len()].trim().to_string();
+            important = true;
         }
         if !name.is_empty() && !value.is_empty() {
-            out.push((name, value));
+            out.push((name, value, important));
         }
     }
+    out
+}
+
+fn strip_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -83,6 +102,8 @@ impl StyleSheet {
 
     pub fn parse_text(css: &str) -> Self {
         let mut sheet = StyleSheet::default();
+        let cleaned = strip_comments(css);
+        let css = cleaned.as_str();
         let mut chars = css.char_indices().peekable();
         let bytes = css.as_bytes();
         let mut index = 0usize;
@@ -91,14 +112,6 @@ impl StyleSheet {
                 index += 1;
             }
             if index >= bytes.len() {
-                break;
-            }
-            // Skip comments.
-            if css[index..].starts_with("/*") {
-                if let Some(end) = css[index + 2..].find("*/") {
-                    index += 2 + end + 2;
-                    continue;
-                }
                 break;
             }
             let Some(brace) = css[index..].find('{') else { break };
@@ -145,7 +158,7 @@ impl StyleSheet {
         sheet
     }
 
-    pub fn inline_style(doc: &DomDocument, node: usize) -> Vec<(String, String)> {
+    pub fn inline_style(doc: &DomDocument, node: usize) -> Vec<(String, String, bool)> {
         doc.attr(node, "style")
             .map(parse_declarations)
             .unwrap_or_default()
@@ -163,14 +176,16 @@ impl StyleSheet {
             }
             if let Some((ids, classes, tags)) = specificity {
                 let rank = ids * 1_000_000 + classes * 10_000 + tags;
-                for (name, value) in &rule.declarations {
+                for (name, value, important) in &rule.declarations {
+                    let rank = rank + if *important { 15_000_000 } else { 0 };
                     declarations.push((rank, rule.order, name.clone(), value.clone()));
                 }
             }
         }
         let inline = Self::inline_style(doc, node);
-        for (offset, (name, value)) in inline.into_iter().enumerate() {
-            declarations.push((10_000_000, offset, name, value));
+        for (offset, (name, value, important)) in inline.into_iter().enumerate() {
+            let rank = 10_000_000 + if important { 15_000_000 } else { 0 };
+            declarations.push((rank, offset, name, value));
         }
         declarations.sort_by_key(|(rank, order, _, _)| (*rank, *order));
         let tag = doc.tag_name(node).unwrap_or("");

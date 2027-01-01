@@ -224,3 +224,28 @@ fn em_rem_and_percent_font_and_box_lengths_resolve() {
     assert_eq!(map[&percent].font_size, 30.0);
     assert_eq!(map[&percent].margin_top, 60.0);
 }
+
+#[test]
+fn important_declarations_and_comments_cascade_correctly() {
+    let html = r#"<!doctype html><html><head><style>
+        .x { color: #ff0000 !important; /* inline rule */ }
+        .x { color: #0000ff; }
+        .c { /* leading comment */ background-color: #112233; }
+        .imp { background-color: #445566 !important; }
+    </style></head><body>
+        <div id="a" class="x" style="color: #00ff00">A</div>
+        <div id="b" class="x" style="color: #00ff00 !important">B</div>
+        <div id="c" class="c">C</div>
+        <div id="d" class="imp" style="background-color: #778899">D</div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let map = compute_styles(&doc);
+    let a = doc.query_selector(doc.root, "#a").unwrap();
+    let b = doc.query_selector(doc.root, "#b").unwrap();
+    let c = doc.query_selector(doc.root, "#c").unwrap();
+    let d = doc.query_selector(doc.root, "#d").unwrap();
+    assert_eq!(map[&a].color, "#ff0000", "stylesheet !important must beat normal inline style");
+    assert_eq!(map[&b].color, "#00ff00", "inline !important must beat stylesheet !important");
+    assert_eq!(map[&c].background_color, "#112233", "comments inside rule bodies must be ignored");
+    assert_eq!(map[&d].background_color, "#445566", "stylesheet !important must beat normal inline background");
+}
