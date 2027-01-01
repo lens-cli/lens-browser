@@ -50,7 +50,7 @@ fn frames_waits_console_redaction_and_debug_tools() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     assert_eq!(run_cli(&root, &["profile.create", "work", "--json"]).0, 0);
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

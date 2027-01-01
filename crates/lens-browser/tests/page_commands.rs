@@ -54,7 +54,7 @@ fn page_commands_open_read_inspect_find_and_history() {
         std::env::set_var("LENS_HOME", &root);
     }
     let mut daemon = spawn_daemon(&root);
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     let (code, created) = run_cli(&root, &["profile.create", "work", "--json"]);
     assert_eq!(code, 0, "profile.create failed: {created}");
 

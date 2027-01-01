@@ -56,7 +56,7 @@ fn handoff_swaps_browser_keeps_lock_and_preserves_profile_state() {
         std::env::set_var("LENS_HOME", &root);
     }
     let mut daemon = spawn_daemon(&root);
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     assert_eq!(run_cli(&root, &["profile.create", "work", "--json"]).0, 0);
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

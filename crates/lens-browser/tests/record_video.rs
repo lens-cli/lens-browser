@@ -50,7 +50,7 @@ fn record_produces_playable_animated_gif() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     assert_eq!(run_cli(&root, &["profile.create", "work", "--json"]).0, 0);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

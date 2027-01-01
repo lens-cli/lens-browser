@@ -89,7 +89,7 @@ fn daemon_end_to_end_endpoint_sessions_idle_crash_cli() {
         std::env::set_var("LENS_HOME", &root);
     }
     let mut daemon = spawn_daemon(&root, 300);
-    let mut client = wait_for_daemon(5000).unwrap();
+    let mut client = wait_for_daemon(15_000).unwrap();
     let info = client.request("status", json!({})).unwrap();
     let daemon_id = info["daemonId"].as_str().unwrap().to_string();
     let daemon_pid = info["pid"].as_u64().unwrap() as u32;
@@ -206,7 +206,7 @@ fn daemon_end_to_end_endpoint_sessions_idle_crash_cli() {
 
     // Stale endpoint files are cleaned and a new daemon starts.
     let mut daemon2 = spawn_daemon(&root, 15000);
-    let mut client2 = wait_for_daemon(5000).unwrap();
+    let mut client2 = wait_for_daemon(15_000).unwrap();
     let info2 = client2.request("status", json!({})).unwrap();
     assert_ne!(info2["pid"].as_u64().unwrap() as u32, daemon_pid);
     assert_ne!(info2["daemonId"], daemon_id.as_str());

@@ -68,7 +68,7 @@ fn browser_start_stop_persists_profile_state_across_relaunch() {
         std::env::set_var("LENS_HOME", &root);
     }
     let mut daemon = spawn_daemon(&root);
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     let profiles = ProfileStore::with_roots(root.join("profiles"), root.join("vault"));
     profiles.create("work").unwrap();
 

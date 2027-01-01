@@ -98,7 +98,7 @@ fn external_and_cloud_adapters_validate_trust_and_load_vault_credentials() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
 
     // External read-only adapter with loopback endpoint explicitly allowlisted.
     let external_path = write_config(

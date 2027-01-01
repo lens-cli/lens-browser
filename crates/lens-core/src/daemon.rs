@@ -4037,7 +4037,7 @@ pub fn ensure_daemon() -> Result<DaemonClient, LensError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    wait_for_daemon(5000)
+    wait_for_daemon(15_000)
 }
 
 

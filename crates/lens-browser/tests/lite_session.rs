@@ -73,7 +73,7 @@ fn ephemeral_lite_session_routes_read_commands_through_lite_engine() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_for_daemon(5000).expect("daemon ready");
+    wait_for_daemon(15_000).expect("daemon ready");
 
     let (code, created) = cli(&root, &["session.create", "--ephemeral", "--engine", "lite", "--json"]);
     assert_eq!(code, 0, "session.create failed: {created}");

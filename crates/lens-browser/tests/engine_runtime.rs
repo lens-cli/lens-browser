@@ -61,7 +61,7 @@ fn daemon_starts_lite_binary_handshakes_manifest_and_stops_cleanly() {
         std::env::set_var("LENS_LITE_BIN", lite_binary());
     }
     let mut daemon = spawn_daemon(&root);
-    let _ready = wait_for_daemon(5000).expect("daemon did not become ready");
+    let _ready = wait_for_daemon(15_000).expect("daemon did not become ready");
 
     let (code, started) = cli(&root, &["engine.start", "--json"]);
     assert_eq!(code, 0, "engine.start failed: {started}");

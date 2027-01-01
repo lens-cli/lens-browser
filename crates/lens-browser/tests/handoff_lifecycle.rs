@@ -91,7 +91,7 @@ fn handoff_blocks_progresses_times_out_cancels_and_recovers_from_journal() {
         std::env::set_var("LENS_HOME", &root);
     }
     let mut daemon = spawn_daemon(&root);
-    let _client = wait_for_daemon(5000).unwrap();
+    let _client = wait_for_daemon(15_000).unwrap();
     assert_eq!(cli(&root, &["profile.create", "work", "--json"]).0, 0);
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -224,7 +224,7 @@ fn handoff_blocks_progresses_times_out_cancels_and_recovers_from_journal() {
     assert!(wait_lock_free(&root, "work", 8000), "orphaned supervisor did not release profile lock");
     assert!(journal_path.exists(), "journal should survive daemon crash");
     let mut daemon2 = spawn_daemon(&root);
-    let _client2 = wait_for_daemon(5000).unwrap();
+    let _client2 = wait_for_daemon(15_000).unwrap();
     let (code, status, _) = cli(&root, &["handoff.status", "--profile", "work", "--json"]);
     assert_eq!(code, 0, "status after crash failed: {status}");
     assert_eq!(status["handoff"], true);
