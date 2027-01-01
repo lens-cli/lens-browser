@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 
 use lens_core::daemon::wait_for_daemon;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_lens-browser")

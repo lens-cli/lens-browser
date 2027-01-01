@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use lens_core::daemon::wait_for_daemon;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_lens-browser")

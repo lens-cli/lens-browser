@@ -117,7 +117,6 @@ fn routes_dialogs_clipboard_download_and_redacted_capture() {
             .map(|(key, _)| key.clone())
             .unwrap_or_else(|| panic!("missing ref {name} in {inspect}"))
     };
-    let download_ref = by_name("Download");
     let ask_ref = by_name("Ask");
     let prompt_ref = by_name("Prompt");
 
@@ -167,7 +166,6 @@ fn routes_dialogs_clipboard_download_and_redacted_capture() {
     let refs = inspect["refs"].as_object().unwrap();
     let ask_ref = refs.iter().find(|(_, v)| v["name"] == "Ask").map(|(k, _)| k.clone()).unwrap_or(ask_ref);
     let prompt_ref = refs.iter().find(|(_, v)| v["name"] == "Prompt").map(|(k, _)| k.clone()).unwrap_or(prompt_ref);
-    let download_ref = refs.iter().find(|(_, v)| v["name"] == "Download").map(|(k, _)| k.clone()).unwrap_or(download_ref);
 
     let (code, _) = run_cli(&root, &["page.dialog-policy", "accept", "--profile", "work", "--json"]);
     assert_eq!(code, 0);
