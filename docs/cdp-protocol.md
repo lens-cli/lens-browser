@@ -28,8 +28,15 @@ JSON-RPC 2.0 objects (`id`, `method`, `params`, optional `sessionId`; responses 
 | Method | Params | Result |
 |---|---|---|
 | `Runtime.evaluate` | `{expression, returnByValue?}` (session optional) | `{result:{type,value?}}` |
+| `LP.getText` | `{}` (session required) | `{text}` extracted visible text |
+| `LP.getMarkdown` | `{}` | `{markdown}` |
+| `LP.getLinks` | `{}` | `{links:[{text,href}]}` |
+| `LP.getForms` | `{}` | `{forms:[{role,type,name,id,placeholder,label,value,text}]}` |
+| `LP.getSnapshot` | `{}` | `{tree,refs:{eN:{role,name,tag}}}` |
 
-v0.1 supports `document.title` evaluation only; full evaluation lands with the DOM/JS milestone.
+`Page.navigate` fetches `http(s)` URLs through the S019 HTTP core (cookie jar reset per target in v0.1),
+parses the response with html5ever, and stores the document for LP extraction. `Runtime.evaluate` supports
+`document.title` and `innerText` expressions in v0.1; full evaluation lands with the DOM/JS milestone.
 
 ## Browser
 

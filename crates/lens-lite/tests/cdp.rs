@@ -61,14 +61,14 @@ fn serve_exposes_target_lifecycle_over_cdp() {
 
     cdp.send("Page.enable", json!({}), Some(&session)).unwrap();
     let navigated = cdp
-        .send("Page.navigate", json!({ "url": "https://example.org" }), Some(&session))
+        .send("Page.navigate", json!({ "url": "about:blank" }), Some(&session))
         .unwrap();
     assert!(navigated["frameId"].as_str().unwrap().starts_with('F'));
 
     let title = cdp
         .send("Runtime.evaluate", json!({ "expression": "document.title" }), Some(&session))
         .unwrap();
-    assert_eq!(title["result"]["value"], "LensLite");
+    assert_eq!(title["result"]["value"], "");
 
     let unknown = cdp.send("Page.neverImplemented", json!({}), Some(&session)).unwrap_err();
     assert_eq!(unknown.code, "cdp_error");
