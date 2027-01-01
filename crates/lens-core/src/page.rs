@@ -626,6 +626,50 @@ pub fn upload_file(cdp: &mut CdpClient, session: &str, selector: &str, path: &st
     Ok(json!({ "uploaded": true, "file": path }))
 }
 
+pub fn apply_capture_redaction(cdp: &mut CdpClient, session: &str) -> Result<u32, LensError> {
+    let script = r#"(() => {
+  document.querySelectorAll('.__lens_redaction').forEach(el => el.remove());
+  const secretPattern = /(token|secret|password|passwd|api[_-]?key|authorization)\s*[:=]\s*\S+/i;
+  const targets = [];
+  for (const el of Array.from(document.querySelectorAll('body *'))) {
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName)) continue;
+    if (el.classList && el.classList.contains('__lens_redaction')) continue;
+    let sensitive = el.matches('input[type="password"], [data-sensitive], [data-private]');
+    if (!sensitive) {
+      const own = Array.from(el.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join(' ');
+      sensitive = secretPattern.test(own);
+    }
+    if (sensitive) targets.push(el);
+  }
+  let count = 0;
+  for (const el of targets) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    const overlay = document.createElement('div');
+    overlay.className = '__lens_redaction';
+    overlay.style.position = 'absolute';
+    overlay.style.left = (r.left + window.scrollX) + 'px';
+    overlay.style.top = (r.top + window.scrollY) + 'px';
+    overlay.style.width = r.width + 'px';
+    overlay.style.height = r.height + 'px';
+    overlay.style.background = '#000';
+    overlay.style.zIndex = '2147483647';
+    overlay.style.pointerEvents = 'none';
+    overlay.style.printColorAdjust = 'exact';
+    overlay.style.webkitPrintColorAdjust = 'exact';
+    document.documentElement.appendChild(overlay);
+    count += 1;
+  }
+  return count;
+})()"#;
+    let value = cdp.evaluate(session, script)?;
+    Ok(value.as_u64().unwrap_or(0) as u32)
+}
+
+pub fn clear_capture_redaction(cdp: &mut CdpClient, session: &str) {
+    let _ = cdp.evaluate(session, "document.querySelectorAll('.__lens_redaction').forEach(el => el.remove()); true");
+}
+
 pub fn screenshot(cdp: &mut CdpClient, session: &str, path: &str) -> Result<Value, LensError> {
     let result = cdp.send("Page.captureScreenshot", json!({ "format": "png" }), Some(session))?;
     let data = result
@@ -749,19 +793,106 @@ pub fn network_requests(cdp: &mut CdpClient, session: &str) -> Result<Value, Len
     thread::sleep(Duration::from_millis(150));
     let _ = cdp.evaluate(session, "document.readyState");
     let events = cdp.take_events();
-    let mut requests = Vec::new();
+    let mut requests: Vec<Value> = Vec::new();
+    let mut responses: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut request_extra: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut response_extra: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     for event in events {
-        if event.get("method").and_then(Value::as_str) == Some("Network.requestWillBeSent") {
-            if let Some(request) = event.get("params").and_then(|p| p.get("request")) {
+        match event.get("method").and_then(Value::as_str) {
+            Some("Network.requestWillBeSent") => {
+                let params = event.get("params").cloned().unwrap_or(Value::Null);
+                let request = params.get("request").cloned().unwrap_or(Value::Null);
+                let request_id = params.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
+                let url = request.get("url").and_then(Value::as_str).unwrap_or("");
+                let headers = request
+                    .get("headers")
+                    .map(crate::redaction::redacted_headers)
+                    .unwrap_or_else(|| json!({}));
                 requests.push(json!({
-                    "url": request.get("url").cloned().unwrap_or(Value::Null),
+                    "requestId": request_id,
+                    "url": crate::redaction::redact_url(url),
                     "method": request.get("method").cloned().unwrap_or(Value::Null),
-                    "type": event.get("params").and_then(|p| p.get("type")).cloned().unwrap_or(Value::Null),
+                    "type": params.get("type").cloned().unwrap_or(Value::Null),
+                    "requestHeaders": headers,
                 }));
             }
+            Some("Network.requestWillBeSentExtraInfo") => {
+                let params = event.get("params").cloned().unwrap_or(Value::Null);
+                let request_id = params.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
+                let headers = params
+                    .get("headers")
+                    .map(crate::redaction::redacted_headers)
+                    .unwrap_or_else(|| json!({}));
+                request_extra.insert(request_id, headers);
+            }
+            Some("Network.responseReceived") => {
+                let params = event.get("params").cloned().unwrap_or(Value::Null);
+                let response = params.get("response").cloned().unwrap_or(Value::Null);
+                let request_id = params.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
+                let headers = response
+                    .get("headers")
+                    .map(crate::redaction::redacted_headers)
+                    .unwrap_or(Value::Null);
+                responses.insert(
+                    request_id,
+                    json!({
+                        "status": response.get("status").cloned().unwrap_or(Value::Null),
+                        "headers": headers,
+                    }),
+                );
+            }
+            Some("Network.responseReceivedExtraInfo") => {
+                let params = event.get("params").cloned().unwrap_or(Value::Null);
+                let request_id = params.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
+                let headers = params
+                    .get("headers")
+                    .map(crate::redaction::redacted_headers)
+                    .unwrap_or_else(|| json!({}));
+                response_extra.insert(
+                    request_id,
+                    json!({
+                        "status": params.get("statusCode").cloned().unwrap_or(Value::Null),
+                        "headers": headers,
+                    }),
+                );
+            }
+            _ => {}
         }
     }
-    Ok(json!({ "requests": requests }))
+    for request in &mut requests {
+        if let Some(object) = request.as_object_mut() {
+            let id = object
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let (Some(Value::Object(base)), Some(Value::Object(extra))) = (
+                object.get_mut("requestHeaders"),
+                request_extra.get(&id),
+            ) {
+                for (key, value) in extra {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+            let mut response = responses.get(&id).cloned().unwrap_or(Value::Null);
+            if let (Some(Value::Object(base)), Some(extra)) = (
+                response.get_mut("headers"),
+                response_extra.get(&id),
+            ) {
+                if let Some(extra_headers) = extra.get("headers").and_then(Value::as_object) {
+                    for (key, value) in extra_headers {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+                if let Some(status) = extra.get("status").filter(|value| !value.is_null()) {
+                    response["status"] = status.clone();
+                }
+            }
+            object.insert("response".to_string(), response);
+            object.remove("requestId");
+        }
+    }
+    Ok(json!({ "requests": requests, "redacted": true }))
 }
 
 pub fn image_diff(path_a: &str, path_b: &str) -> Result<Value, LensError> {

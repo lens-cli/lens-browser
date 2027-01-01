@@ -495,6 +495,7 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
                 "userAgent": format!("LensLite/{ENGINE_VERSION}"),
             })),
             "Lens.getManifest" => Ok(manifest()),
+            "Lens.getAdmission" => Ok(state.lock().unwrap().admission.snapshot()),
             "Browser.close" => {
                 shutdown.store(true, Ordering::SeqCst);
                 Ok(json!({}))

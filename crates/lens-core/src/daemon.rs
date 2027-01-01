@@ -305,6 +305,9 @@ struct ActiveSession {
     page_target_id: Option<String>,
     refs: Value,
     handoff: Option<Value>,
+    network_rules: Vec<Value>,
+    dialog_policy: Option<Value>,
+    dialogs: Vec<Value>,
 }
 
 struct DaemonState {
@@ -556,6 +559,9 @@ fn start_lite_session(
                 page_target_id: Some(target_id.clone()),
                 refs: Value::Null,
                 handoff: None,
+                network_rules: Vec::new(),
+                dialog_policy: None,
+                dialogs: Vec::new(),
             },
         );
     }
@@ -706,6 +712,9 @@ fn handle_start(
                 page_target_id: None,
                 refs: Value::Null,
                 handoff: None,
+                network_rules: Vec::new(),
+                dialog_policy: None,
+                dialogs: Vec::new(),
             },
         );
     }
@@ -907,6 +916,64 @@ fn chromium_page_for_target(
         .with_details(json!({ "engine": engine, "operation": operation, "pinned": true })));
     }
     Ok((session_id, endpoint, target_id))
+}
+
+fn session_cdp_options(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+) -> (Vec<Value>, Option<Value>) {
+    let guard = state.lock().unwrap();
+    match guard.active.get(session_id) {
+        Some(active) => (active.network_rules.clone(), active.dialog_policy.clone()),
+        None => (Vec::new(), None),
+    }
+}
+
+fn apply_session_cdp_options(
+    cdp: &mut crate::cdp::CdpClient,
+    page_session: &str,
+    rules: &[Value],
+    dialog_policy: &Option<Value>,
+) -> Result<(), LensError> {
+    cdp.route_rules = rules.to_vec();
+    cdp.dialog_policy = dialog_policy.clone();
+    if !rules.is_empty() {
+        cdp.send(
+            "Fetch.enable",
+            json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }),
+            Some(page_session),
+        )?;
+    }
+    if dialog_policy.is_some() {
+        let _ = cdp.send("Page.enable", json!({}), Some(page_session));
+    }
+    Ok(())
+}
+
+fn record_dialog_events(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    cdp: &mut crate::cdp::CdpClient,
+) {
+    let events = cdp.take_events();
+    let mut dialogs = Vec::new();
+    for event in events {
+        if event.get("method").and_then(Value::as_str) == Some("Page.javascriptDialogOpening") {
+            let params = event.get("params").cloned().unwrap_or(json!({}));
+            dialogs.push(json!({
+                "type": params.get("type").cloned().unwrap_or(Value::Null),
+                "message": params.get("message").cloned().unwrap_or(Value::Null),
+                "defaultPrompt": params.get("defaultPrompt").cloned().unwrap_or(Value::Null),
+                "url": params.get("url").cloned().map(|value| Value::String(crate::redaction::redact_url(value.as_str().unwrap_or("")))).unwrap_or(Value::Null),
+            }));
+        }
+    }
+    if !dialogs.is_empty() {
+        let mut guard = state.lock().unwrap();
+        if let Some(active) = guard.active.get_mut(session_id) {
+            active.dialogs.extend(dialogs);
+        }
+    }
 }
 
 fn resolve_ref_selector(
@@ -1546,7 +1613,10 @@ fn handle_method(
                         "title": title,
                     }));
                 }
+                let (rules, dialog_policy) = session_cdp_options(state, &session_id);
+                apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
                 let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
+                record_dialog_events(state, &session_id, &mut cdp);
                 cdp.close();
                 return Ok(json!({
                     "sessionId": session_id,
@@ -1563,7 +1633,10 @@ fn handle_method(
             let target_id = ensure_page_target(state, &session_id, &endpoint)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            let (rules, dialog_policy) = session_cdp_options(state, &session_id);
+            apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
             let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
+            record_dialog_events(state, &session_id, &mut cdp);
             cdp.close();
             Ok(json!({ "profile": profile, "sessionId": session_id, "engine": "chromium", "url": info["url"], "title": info["title"] }))
         }
@@ -1576,7 +1649,10 @@ fn handle_method(
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            let (rules, dialog_policy) = session_cdp_options(state, &session_id);
+            apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
             let result = crate::page::click_selector(&mut cdp, &page_session, &selector)?;
+            record_dialog_events(state, &session_id, &mut cdp);
             cdp.close();
             Ok(json!({ "sessionId": session_id, "ref": reference, "clicked": result["clicked"] }))
         }
@@ -1741,13 +1817,203 @@ fn handle_method(
             let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, method)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            let redacted = crate::page::apply_capture_redaction(&mut cdp, &page_session).unwrap_or(0);
             let result = if method == "page.screenshot" {
-                crate::page::screenshot(&mut cdp, &page_session, path)?
+                crate::page::screenshot(&mut cdp, &page_session, path)
             } else {
-                crate::page::pdf(&mut cdp, &page_session, path)?
+                crate::page::pdf(&mut cdp, &page_session, path)
             };
+            crate::page::clear_capture_redaction(&mut cdp, &page_session);
+            let result = result?;
             cdp.close();
-            Ok(json!({ "sessionId": session_id, "file": result["file"], "bytes": result["bytes"] }))
+            Ok(json!({ "sessionId": session_id, "file": result["file"], "bytes": result["bytes"], "redacted": redacted }))
+        }
+        "page.route" => {
+            let pattern = params.get("pattern").and_then(Value::as_str).unwrap_or("*").to_string();
+            let action = params.get("action").and_then(Value::as_str).unwrap_or("block").to_string();
+            if action != "block" && action != "mock" && action != "continue" {
+                return Err(LensError::usage("usage", "Route action must be block, mock, or continue."));
+            }
+            let (session_id, _endpoint, _target_id) = chromium_page_for_target(state, params, "page.route")?;
+            let mut rule = json!({ "pattern": pattern, "action": action });
+            if action == "mock" {
+                rule["status"] = json!(params.get("status").and_then(Value::as_u64).unwrap_or(200));
+                rule["body"] = json!(params.get("body").and_then(Value::as_str).unwrap_or(""));
+                if let Some(headers) = params.get("headers") {
+                    rule["headers"] = headers.clone();
+                }
+            }
+            let mut guard = state.lock().unwrap();
+            let active = guard
+                .active
+                .get_mut(&session_id)
+                .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+            if let Some(existing) = active
+                .network_rules
+                .iter_mut()
+                .find(|item| item.get("pattern").and_then(Value::as_str) == rule["pattern"].as_str())
+            {
+                *existing = rule;
+            } else {
+                active.network_rules.push(rule);
+            }
+            Ok(json!({ "sessionId": session_id, "routes": active.network_rules }))
+        }
+        "page.unroute" => {
+            let pattern = params.get("pattern").and_then(Value::as_str);
+            let (session_id, _endpoint, _target_id) = chromium_page_for_target(state, params, "page.unroute")?;
+            let mut guard = state.lock().unwrap();
+            let active = guard
+                .active
+                .get_mut(&session_id)
+                .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+            match pattern {
+                Some(pattern) => active
+                    .network_rules
+                    .retain(|item| item.get("pattern").and_then(Value::as_str) != Some(pattern)),
+                None => active.network_rules.clear(),
+            }
+            Ok(json!({ "sessionId": session_id, "routes": active.network_rules }))
+        }
+        "page.routes" => {
+            let (session_id, _endpoint, _target_id) = chromium_page_for_target(state, params, "page.routes")?;
+            let guard = state.lock().unwrap();
+            let routes = guard
+                .active
+                .get(&session_id)
+                .map(|active| active.network_rules.clone())
+                .unwrap_or_default();
+            Ok(json!({ "sessionId": session_id, "routes": routes }))
+        }
+        "page.dialog-policy" => {
+            let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+            let policy = match action {
+                "accept" => Some(json!({ "accept": true, "promptText": params.get("promptText").cloned().unwrap_or(Value::Null) })),
+                "dismiss" => Some(json!({ "accept": false })),
+                "clear" => None,
+                _ => return Err(LensError::usage("usage", "Dialog policy action must be accept, dismiss, or clear.")),
+            };
+            let (session_id, _endpoint, _target_id) = chromium_page_for_target(state, params, "page.dialog-policy")?;
+            let mut guard = state.lock().unwrap();
+            if let Some(active) = guard.active.get_mut(&session_id) {
+                active.dialog_policy = policy.clone();
+            }
+            Ok(json!({ "sessionId": session_id, "policy": policy }))
+        }
+        "page.dialogs" => {
+            let (session_id, _endpoint, _target_id) = chromium_page_for_target(state, params, "page.dialogs")?;
+            let mut guard = state.lock().unwrap();
+            let active = guard
+                .active
+                .get_mut(&session_id)
+                .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+            let dialogs = std::mem::take(&mut active.dialogs);
+            Ok(json!({ "sessionId": session_id, "dialogs": dialogs }))
+        }
+        "page.clipboard.write" => {
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.clipboard.write")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.send(
+                "Browser.grantPermissions",
+                json!({ "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"] }),
+                None,
+            );
+            let expression = format!(
+                "(async () => {{ await navigator.clipboard.writeText({}); return true; }})()",
+                serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+            );
+            let written = cdp.evaluate(&page_session, &expression)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "written": written }))
+        }
+        "page.clipboard.read" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.clipboard.read")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.send(
+                "Browser.grantPermissions",
+                json!({ "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"] }),
+                None,
+            );
+            let text = cdp.evaluate(&page_session, "(async () => await navigator.clipboard.readText())()")?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "text": text }))
+        }
+        "page.pushstate" => {
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.pushstate")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let expression = format!(
+                "(() => {{ history.pushState({{}}, '', {}); return location.href; }})()",
+                serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_string())
+            );
+            let href = cdp.evaluate(&page_session, &expression)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "url": href }))
+        }
+        "page.download" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let dir = params.get("dir").and_then(Value::as_str).unwrap_or("");
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(8000);
+            if reference.is_empty() || dir.is_empty() {
+                return Err(LensError::usage("usage", "page.download requires ref and dir."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.download")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            std::fs::create_dir_all(dir)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            cdp.send(
+                "Page.setDownloadBehavior",
+                json!({ "behavior": "allow", "downloadPath": dir }),
+                Some(&page_session),
+            )
+            .or_else(|_| {
+                cdp.send("Browser.setDownloadBehavior", json!({ "behavior": "allow", "downloadPath": dir }), None)
+            })?;
+            crate::page::click_selector(&mut cdp, &page_session, &selector)?;
+            let started = Instant::now();
+            let mut found: Option<(std::path::PathBuf, u64)> = None;
+            while started.elapsed() < Duration::from_millis(timeout_ms) {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("").to_string();
+                        if name.ends_with(".crdownload") || name == ".DS_Store" {
+                            continue;
+                        }
+                        if path.is_file() {
+                            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                            if size > 0 {
+                                found = Some((path, size));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            cdp.close();
+            match found {
+                Some((path, bytes)) => Ok(json!({
+                    "sessionId": session_id,
+                    "file": path.display().to_string(),
+                    "name": path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
+                    "bytes": bytes,
+                    "downloaded": true,
+                })),
+                None => Err(LensError::new(
+                    "download_timeout",
+                    "Timed out waiting for the download file to appear.",
+                    crate::error::EXIT_TIMEOUT,
+                )),
+            }
         }
         "page.eval" => {
             let expression = params.get("expression").and_then(Value::as_str).unwrap_or("");
@@ -1757,7 +2023,14 @@ fn handle_method(
             let value = if engine == "lite" {
                 cdp.evaluate(&page_session, expression)?
             } else {
-                crate::page::eval_json(&mut cdp, &page_session, expression)?
+                let (_rules, dialog_policy) = session_cdp_options(state, &session_id);
+                if dialog_policy.is_some() {
+                    let _ = cdp.send("Page.enable", json!({}), Some(&page_session));
+                }
+                cdp.dialog_policy = dialog_policy;
+                let value = crate::page::eval_json(&mut cdp, &page_session, expression)?;
+                record_dialog_events(state, &session_id, &mut cdp);
+                value
             };
             cdp.close();
             Ok(json!({ "sessionId": session_id, "engine": engine, "value": value }))
@@ -2074,6 +2347,8 @@ fn handle_method(
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            let (rules, dialog_policy) = session_cdp_options(state, &session_id);
+            apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
             match method {
                 "page.reload" => {
                     cdp.send("Page.reload", json!({}), Some(&page_session))?;

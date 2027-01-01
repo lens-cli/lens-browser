@@ -19,6 +19,7 @@ pub mod paths;
 pub mod profile_archive;
 pub mod profile_lock;
 pub mod profile_store;
+pub mod redaction;
 pub mod router;
 pub mod runtime_paths;
 pub mod session_store;

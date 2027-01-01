@@ -154,6 +154,24 @@ impl Admission {
         self.cv.notify_all();
     }
 
+    pub fn snapshot(&self) -> serde_json::Value {
+        let state = self.state.lock().unwrap();
+        serde_json::json!({
+            "activeTotal": state.active.len(),
+            "active": state.active,
+            "maxWorkers": self.max_workers,
+            "perTenant": self.per_tenant,
+            "queued": state.queue.iter().map(|waiter| serde_json::json!({
+                "tenant": waiter.tenant,
+                "targetId": waiter.target_id,
+            })).collect::<Vec<_>>(),
+            "aggregateRssBytes": self.aggregate_rss_bytes.load(Ordering::SeqCst),
+            "aggregateCpuMs": self.aggregate_cpu_ms.load(Ordering::SeqCst),
+            "aggregateRssLimit": self.aggregate_rss_limit,
+            "aggregateCpuLimitMs": self.aggregate_cpu_limit_ms,
+        })
+    }
+
     pub fn active_total(&self) -> usize {
         self.state.lock().unwrap().active.len()
     }

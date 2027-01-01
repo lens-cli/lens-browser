@@ -208,6 +208,80 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.keyboard", serde_json::Value::Object(params))
         }
+        "page.route" => {
+            let pattern = require(1, "pattern")?;
+            let action = require(2, "action")?;
+            let mut params = base_target("page.route")?;
+            params.insert("pattern".to_string(), json!(pattern));
+            params.insert("action".to_string(), json!(action));
+            if let Some(status) = positional.get(3).and_then(|value| value.parse::<u64>().ok()) {
+                params.insert("status".to_string(), json!(status));
+            }
+            if let Some(body) = positional.get(4) {
+                params.insert("body".to_string(), json!(body));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.route", serde_json::Value::Object(params))
+        }
+        "page.unroute" => {
+            let mut params = base_target("page.unroute")?;
+            if let Some(pattern) = positional.get(1) {
+                params.insert("pattern".to_string(), json!(pattern));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.unroute", serde_json::Value::Object(params))
+        }
+        "page.routes" => {
+            let params = base_target("page.routes")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.routes", serde_json::Value::Object(params))
+        }
+        "page.dialog-policy" => {
+            let action = require(1, "action")?;
+            let mut params = base_target("page.dialog-policy")?;
+            params.insert("action".to_string(), json!(action));
+            if let Some(text) = positional.get(2) {
+                params.insert("promptText".to_string(), json!(text));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.dialog-policy", serde_json::Value::Object(params))
+        }
+        "page.dialogs" => {
+            let params = base_target("page.dialogs")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.dialogs", serde_json::Value::Object(params))
+        }
+        "page.clipboard-write" => {
+            let text = require(1, "text")?;
+            let mut params = base_target("page.clipboard-write")?;
+            params.insert("text".to_string(), json!(text));
+            let mut client = ensure_daemon()?;
+            client.request("page.clipboard.write", serde_json::Value::Object(params))
+        }
+        "page.clipboard-read" => {
+            let params = base_target("page.clipboard-read")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.clipboard.read", serde_json::Value::Object(params))
+        }
+        "page.pushstate" => {
+            let url = require(1, "url")?;
+            let mut params = base_target("page.pushstate")?;
+            params.insert("url".to_string(), json!(url));
+            let mut client = ensure_daemon()?;
+            client.request("page.pushstate", serde_json::Value::Object(params))
+        }
+        "page.download" => {
+            let reference = require(1, "ref")?;
+            let dir = require(2, "dir")?;
+            let mut params = base_target("page.download")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("dir".to_string(), json!(dir));
+            if let Some(timeout) = flag("timeout").and_then(|value| value.parse::<u64>().ok()) {
+                params.insert("timeoutMs".to_string(), json!(timeout));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.download", serde_json::Value::Object(params))
+        }
         "page.fill" => {
             let reference = require(1, "ref")?;
             let value = positional.get(2).cloned().unwrap_or_default();

@@ -294,7 +294,7 @@ fn per_tenant_limit_rotates_fairly_under_saturation() {
         );
         let _ = alpha_tx.send(result.map(|value| value["targetId"].as_str().unwrap().to_string()));
     });
-    thread::sleep(Duration::from_millis(120));
+    wait_queued(&endpoint, &["alpha"]);
     let (beta_tx, beta_rx) = std::sync::mpsc::channel();
     let beta_endpoint = endpoint.clone();
     thread::spawn(move || {
@@ -306,7 +306,7 @@ fn per_tenant_limit_rotates_fairly_under_saturation() {
         );
         let _ = beta_tx.send(result.map(|value| value["targetId"].as_str().unwrap().to_string()));
     });
-    thread::sleep(Duration::from_millis(120));
+    wait_queued(&endpoint, &["alpha", "beta"]);
     assert!(alpha_rx.try_recv().is_err());
     assert!(beta_rx.try_recv().is_err());
 
@@ -378,4 +378,26 @@ fn aggregate_rss_ceiling_kills_heavy_worker_and_releases_slot() {
     assert!(next["targetId"].as_str().unwrap().starts_with('T'));
     let _ = cdp.send("Browser.close", json!({}), None);
     assert!(child.wait().unwrap().success());
+}
+
+fn wait_queued(endpoint: &str, expected: &[&str]) {
+    let mut cdp = CdpClient::connect(endpoint).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let snapshot = cdp.send("Lens.getAdmission", json!({}), None).unwrap();
+        let queued: Vec<String> = snapshot["queued"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["tenant"].as_str().map(str::to_string))
+            .collect();
+        if expected.iter().all(|tenant| queued.iter().any(|item| item == tenant)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiters never queued: expected {expected:?}, got {queued:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
 }
