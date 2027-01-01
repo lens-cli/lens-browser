@@ -136,14 +136,10 @@ pub fn apply_worker_sandbox(heap_bytes: u64, time_ms: u64, rss_bytes: u64) -> Re
     let cpu_seconds = ((time_ms + 999) / 1000).max(1) + 1;
     set_limit(libc::RLIMIT_CPU as i32, cpu_seconds)?;
     let _ = set_limit(libc::RLIMIT_CORE as i32, 0);
-    #[cfg(target_os = "linux")]
-    {
-        // V8 reserves a large virtual address range (pointer-compression cage) even
-        // when its actual heap is capped; keep a generous virtual ceiling so the
-        // isolate can map its cage while heap/RSS caps are enforced separately.
-        let address_space = heap_bytes.saturating_add(16 * 1024 * 1024 * 1024);
-        set_limit(libc::RLIMIT_AS as i32, address_space)?;
-    }
+    // RLIMIT_AS is intentionally not set: V8's Oilpan CagedHeap reserves a very
+    // large virtual range (tens of GiB) regardless of its configured heap size.
+    // Hard memory caps are enforced by the Rust allocator cap, V8 heap limit,
+    // parent RSS sampling and aggregate ceilings instead.
     let _ = (heap_bytes, rss_bytes);
     #[cfg(target_os = "macos")]
     apply_sandbox_profile()?;

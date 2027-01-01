@@ -86,10 +86,9 @@ fn lite_engine_js_layout_interaction_render_and_runaway_through_daemon() {
         .env("LENS_IDLE_TIMEOUT_MS", "30000")
         .env("LENS_LITE_BIN", lite_binary())
         .env("LENS_LITE_ALLOW_PRIVATE_NETWORK", "1")
-        .env("LENS_LITE_WORKER_STDERR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let _client = wait_for_daemon(15_000).unwrap();
