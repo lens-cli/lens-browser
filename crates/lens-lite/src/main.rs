@@ -105,7 +105,7 @@ fn manifest() -> Value {
             { "name": "dom", "operations": ["parse", "extract.text", "extract.links", "extract.forms", "a11y.tree"] },
             { "name": "cookies", "operations": ["read", "write"] },
             { "name": "js", "operations": ["execute"], "scope": "classic-scripts-and-simple-modules", "constraints": { "modules": "no-import-graph", "webgl": "unsupported", "media": "unsupported" } },
-            { "name": "layout", "operations": ["compute", "hitTest", "visibility"], "scope": "supported-css-subset", "constraints": { "unsupported": ["display:flex", "display:grid", "position:absolute", "position:fixed", "position:sticky", "transform", "float"] } },
+            { "name": "layout", "operations": ["compute", "hitTest", "visibility"], "scope": "supported-css-subset", "constraints": { "unsupported": ["display:flex", "display:grid", "position:absolute", "position:fixed", "position:sticky", "transform", "float"], "unsupportedElements": ["table", "canvas", "video", "audio", "iframe", "img", "picture", "svg", "object", "embed"] } },
             { "name": "input", "operations": ["click", "type", "fill"] },
             { "name": "screenshots", "operations": ["capture"], "scope": "supported-css-subset" },
             { "name": "pdf", "operations": ["render"], "scope": "supported-css-subset" },

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::css::parse_color;
 use crate::dom_arena::{DomDocument, NodeKind};
-use crate::layout::{compute_layout, LayoutFailure};
+use crate::layout::{compute_layout, glyph_scale, LayoutFailure};
 
 const FONT: &[(char, [u8; 7])] = &[
     ('A', [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001]),
@@ -57,6 +57,14 @@ const FONT: &[(char, [u8; 7])] = &[
 fn glyph(ch: char) -> [u8; 7] {
     let upper = ch.to_ascii_uppercase();
     FONT.iter().find(|(candidate, _)| *candidate == upper).map(|(_, bits)| *bits).unwrap_or([0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111])
+}
+
+fn is_bold(weight: &str) -> bool {
+    match weight.trim().to_ascii_lowercase().as_str() {
+        "bold" | "bolder" => true,
+        "normal" | "lighter" | "" => false,
+        other => other.parse::<u32>().map(|value| value >= 600).unwrap_or(false),
+    }
 }
 
 fn blend(buffer: &mut [u8], width: u32, height: u32, x: i32, y: i32, rect_w: i32, rect_h: i32, color: (u8, u8, u8, u8)) {
@@ -163,7 +171,8 @@ pub fn render_png(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
                 continue;
             }
             let color = parse_color(&item.style.color).unwrap_or((0, 0, 0, 255));
-            let scale = ((item.style.font_size / 8.0).round() as u32).max(1);
+            let scale = glyph_scale(item.style.font_size) as i32;
+            let bold = is_bold(&item.style.font_weight);
             let mut cursor_x = item.x.round() as i32;
             let cursor_y = item.y.round() as i32;
             for ch in text.chars() {
@@ -171,20 +180,22 @@ pub fn render_png(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
                 for (row, bits_row) in bits.iter().enumerate() {
                     for col in 0..5u8 {
                         if bits_row & (1 << (4 - col)) != 0 {
-                            blend(
-                                &mut buffer,
-                                width,
-                                height,
-                                cursor_x + (col as i32 * scale as i32),
-                                cursor_y + (row as i32 * scale as i32),
-                                scale as i32,
-                                scale as i32,
-                                color,
-                            );
+                            for pass in 0..if bold { 2 } else { 1 } {
+                                blend(
+                                    &mut buffer,
+                                    width,
+                                    height,
+                                    cursor_x + (col as i32 * scale) + pass * scale,
+                                    cursor_y + (row as i32 * scale),
+                                    scale,
+                                    scale,
+                                    color,
+                                );
+                            }
                         }
                     }
                 }
-                cursor_x += 6 * scale as i32;
+                cursor_x += 6 * scale;
             }
             continue;
         }
@@ -268,8 +279,10 @@ pub fn render_pdf(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
                 continue;
             }
             let (r, g, b, _) = parse_color(&item.style.color).unwrap_or((0, 0, 0, 255));
+            let font = if is_bold(&item.style.font_weight) { "/F2" } else { "/F1" };
             content.push_str(&format!(
-                "BT /F1 {} Tf {:.4} {:.4} {:.4} rg {:.2} {:.2} Td ({}) Tj ET\n",
+                "BT {} {} Tf {:.4} {:.4} {:.4} rg {:.2} {:.2} Td ({}) Tj ET\n",
+                font,
                 item.style.font_size.max(4.0),
                 r as f64 / 255.0,
                 g as f64 / 255.0,
@@ -334,11 +347,12 @@ pub fn render_pdf(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R >>",
             width, height
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_string(),
     ];
     let mut pdf = String::from("%PDF-1.4\n");
     let mut offsets = Vec::new();

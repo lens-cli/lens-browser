@@ -45,8 +45,16 @@ impl LayoutFailure {
     }
 }
 
+pub fn glyph_scale(font_size: f64) -> u32 {
+    ((font_size / 8.0).round() as u32).max(1)
+}
+
+fn char_advance(font_size: f64) -> f64 {
+    6.0 * glyph_scale(font_size) as f64
+}
+
 fn text_width(text: &str, font_size: f64) -> f64 {
-    text.chars().count() as f64 * font_size * 0.52
+    text.chars().count() as f64 * char_advance(font_size)
 }
 
 fn default_control_size(doc: &DomDocument, node: usize, tag: &str, font_size: f64) -> (f64, f64) {
@@ -61,7 +69,7 @@ fn default_control_size(doc: &DomDocument, node: usize, tag: &str, font_size: f6
         }
         "textarea" => (200.0, 60.0),
         "select" => (120.0, 24.0),
-        "button" => (doc.text_content(node).chars().count() as f64 * font_size * 0.55 + 20.0, 26.0),
+        "button" => (text_width(&doc.text_content(node), font_size) + 20.0, 26.0),
         "img" => {
             let width = doc.attr(node, "width").and_then(|value| value.parse().ok()).unwrap_or(100.0);
             let height = doc.attr(node, "height").and_then(|value| value.parse().ok()).unwrap_or(100.0);
@@ -140,10 +148,12 @@ impl<'a> Placer<'a> {
         parent_visible: bool,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
-        check_unsupported(self.styles, node)?;
         let style = self.style(node).clone();
         if style.display == "none" {
             return Ok(0.0);
+        }
+        if let Some(reason) = &style.unsupported {
+            return Err(LayoutFailure::unsupported(reason.clone()));
         }
         let visible = parent_visible && style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
@@ -279,19 +289,36 @@ impl<'a> Placer<'a> {
             if !current_line.is_empty() {
                 placed.push(current_line);
             }
-            let height = font_size * 1.25;
+            let height = (7.0 * glyph_scale(font_size) as f64).max(font_size * 1.25);
+            let align = if matches!(parent_style.display.as_str(), "block" | "inline-block") {
+                parent_style.text_align.as_str()
+            } else {
+                "left"
+            };
             let mut total_width = 0.0;
             for (index, chunk) in placed.iter().enumerate() {
                 let width = text_width(chunk, font_size);
-                if index > 0 || cursor.0 > parent_x && cursor.0 + width > parent_x + available_width {
+                let overflow = cursor.0 > parent_x && cursor.0 + width > parent_x + available_width;
+                if index > 0 || overflow {
                     cursor.1 += line.1.max(height);
                     cursor.0 = parent_x;
                     *line = (0.0, 0.0);
                 }
-                let x = cursor.0;
+                let at_line_start = (cursor.0 - parent_x).abs() < 0.001;
+                let offset = if at_line_start {
+                    match align {
+                        "center" => ((available_width - width) / 2.0).max(0.0),
+                        "right" | "end" => (available_width - width).max(0.0),
+                        _ => 0.0,
+                    }
+                } else {
+                    0.0
+                };
+                let x = cursor.0 + offset;
                 let y = cursor.1;
                 self.record_text(node, current.parent.unwrap_or(self.doc.root), chunk, x, y, width, height, parent_visible);
-                cursor.0 += width;
+                cursor.0 = x + width;
+                line.0 = line.0.max(cursor.0 - parent_x);
                 line.1 = line.1.max(height);
                 total_width += width;
             }
@@ -313,9 +340,19 @@ pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutRe
         items: Vec::new(),
         boxes: HashMap::new(),
     };
+    fn hidden_in_tree(doc: &DomDocument, styles: &HashMap<usize, ComputedStyle>, node: usize) -> bool {
+        let mut current = Some(node);
+        while let Some(id) = current {
+            if styles.get(&id).map(|style| style.display == "none").unwrap_or(false) {
+                return true;
+            }
+            current = doc.node(id).and_then(|item| item.parent);
+        }
+        false
+    }
     let mut unsupported_element: Option<String> = None;
     doc.walk_elements(doc.root, &mut |id| {
-        if unsupported_element.is_some() {
+        if unsupported_element.is_some() || hidden_in_tree(doc, &styles, id) {
             return;
         }
         if let Some(tag) = doc.tag_name(id) {

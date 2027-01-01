@@ -167,6 +167,55 @@ impl StyleSheet {
             declarations.push((10_000_000, offset, name, value));
         }
         declarations.sort_by_key(|(rank, order, _, _)| (*rank, *order));
+        let tag = doc.tag_name(node).unwrap_or("");
+        let parent_font_size = parent.map(|value| value.font_size).unwrap_or(16.0);
+        let ua_font_size = match tag {
+            "h1" => parent_font_size * 2.0,
+            "h2" => parent_font_size * 1.5,
+            "h3" => parent_font_size * 1.17,
+            "h4" => parent_font_size,
+            "h5" => parent_font_size * 0.83,
+            "h6" => parent_font_size * 0.67,
+            "small" => parent_font_size * 0.83,
+            "big" => parent_font_size * 1.2,
+            _ => parent_font_size,
+        };
+        let bold_tag = matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "b" | "strong" | "th");
+        let ua_weight = if bold_tag {
+            "700".to_string()
+        } else {
+            parent.map(|value| value.font_weight.clone()).unwrap_or_else(|| "400".to_string())
+        };
+        let (ua_mt, ua_mr, ua_mb, ua_ml, ua_pl) = match tag {
+            "body" => (8.0, 8.0, 8.0, 8.0, 0.0),
+            "p" => (ua_font_size, 0.0, ua_font_size, 0.0, 0.0),
+            "h1" => {
+                let m = ua_font_size * 0.67;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "h2" => {
+                let m = ua_font_size * 0.83;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "h3" => {
+                let m = ua_font_size;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "h4" => {
+                let m = ua_font_size * 1.33;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "h5" => {
+                let m = ua_font_size * 1.67;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "h6" => {
+                let m = ua_font_size * 2.33;
+                (m, 0.0, m, 0.0, 0.0)
+            }
+            "ul" | "ol" => (ua_font_size, 0.0, ua_font_size, 0.0, 40.0),
+            _ => (0.0, 0.0, 0.0, 0.0, 0.0),
+        };
         let mut style = ComputedStyle {
             display: default_display(doc, node),
             visibility: parent.map(|value| value.visibility.clone()).unwrap_or_else(|| "visible".to_string()),
@@ -175,21 +224,24 @@ impl StyleSheet {
             background_color: "transparent".to_string(),
             width: None,
             height: None,
-            margin_top: 0.0,
-            margin_right: 0.0,
-            margin_bottom: 0.0,
-            margin_left: 0.0,
+            margin_top: ua_mt,
+            margin_right: ua_mr,
+            margin_bottom: ua_mb,
+            margin_left: ua_ml,
             padding_top: 0.0,
             padding_right: 0.0,
             padding_bottom: 0.0,
-            padding_left: 0.0,
+            padding_left: ua_pl,
             border_width: 0.0,
             border_color: "#000000".to_string(),
-            font_size: parent.map(|value| value.font_size).unwrap_or(16.0),
-            font_weight: parent.map(|value| value.font_weight.clone()).unwrap_or_else(|| "400".to_string()),
+            font_size: ua_font_size,
+            font_weight: ua_weight,
             text_align: parent.map(|value| value.text_align.clone()).unwrap_or_else(|| "left".to_string()),
             unsupported: None,
         };
+        if matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "caption") {
+            style.unsupported = Some(format!("unsupported element <{tag}> for lite layout; use Chromium"));
+        }
         for (_, _, name, value) in declarations {
             let lower = value.to_ascii_lowercase();
             match name.as_str() {
@@ -220,44 +272,22 @@ impl StyleSheet {
                 "width" => style.width = parse_px(&lower),
                 "height" => style.height = parse_px(&lower),
                 "margin" => {
-                    let values = parse_box_values(&lower);
-                    match values.as_slice() {
-                        [all] => {
-                            style.margin_top = *all;
-                            style.margin_right = *all;
-                            style.margin_bottom = *all;
-                            style.margin_left = *all;
-                        }
-                        [vertical, horizontal] => {
-                            style.margin_top = *vertical;
-                            style.margin_bottom = *vertical;
-                            style.margin_right = *horizontal;
-                            style.margin_left = *horizontal;
-                        }
-                        _ => {}
-                    }
+                    let [top, right, bottom, left] = parse_box_values(&lower);
+                    style.margin_top = top;
+                    style.margin_right = right;
+                    style.margin_bottom = bottom;
+                    style.margin_left = left;
                 }
                 "margin-top" => style.margin_top = parse_px(&lower).unwrap_or(0.0),
                 "margin-right" => style.margin_right = parse_px(&lower).unwrap_or(0.0),
                 "margin-bottom" => style.margin_bottom = parse_px(&lower).unwrap_or(0.0),
                 "margin-left" => style.margin_left = parse_px(&lower).unwrap_or(0.0),
                 "padding" => {
-                    let values = parse_box_values(&lower);
-                    match values.as_slice() {
-                        [all] => {
-                            style.padding_top = *all;
-                            style.padding_right = *all;
-                            style.padding_bottom = *all;
-                            style.padding_left = *all;
-                        }
-                        [vertical, horizontal] => {
-                            style.padding_top = *vertical;
-                            style.padding_bottom = *vertical;
-                            style.padding_right = *horizontal;
-                            style.padding_left = *horizontal;
-                        }
-                        _ => {}
-                    }
+                    let [top, right, bottom, left] = parse_box_values(&lower);
+                    style.padding_top = top;
+                    style.padding_right = right;
+                    style.padding_bottom = bottom;
+                    style.padding_left = left;
                 }
                 "padding-top" => style.padding_top = parse_px(&lower).unwrap_or(0.0),
                 "padding-right" => style.padding_right = parse_px(&lower).unwrap_or(0.0),
@@ -330,14 +360,14 @@ pub fn parse_px(value: &str) -> Option<f64> {
     None
 }
 
-fn parse_box_values(value: &str) -> Vec<f64> {
+fn parse_box_values(value: &str) -> [f64; 4] {
     let values: Vec<f64> = value.split_whitespace().filter_map(parse_px).collect();
-    if values.len() == 1 {
-        vec![values[0]]
-    } else if values.len() >= 2 {
-        vec![values[0], values[1]]
-    } else {
-        vec![0.0]
+    match values.as_slice() {
+        [] => [0.0; 4],
+        [all] => [*all; 4],
+        [vertical, horizontal] => [*vertical, *horizontal, *vertical, *horizontal],
+        [top, horizontal, bottom] => [*top, *horizontal, *bottom, *horizontal],
+        [top, right, bottom, left, ..] => [*top, *right, *bottom, *left],
     }
 }
 
@@ -585,7 +615,6 @@ pub fn matches_selector(doc: &DomDocument, node: usize, selector: &str) -> bool 
 }
 
 fn matches_selector_group(doc: &DomDocument, node: usize, selector: &str) -> bool {
-    // Tokenize into compound selectors and combinators.
     let mut compounds: Vec<String> = Vec::new();
     let mut combinators: Vec<char> = Vec::new();
     let mut current = String::new();
@@ -615,10 +644,12 @@ fn matches_selector_group(doc: &DomDocument, node: usize, selector: &str) -> boo
                 }
             }
             _ => {
-                if pending_space && !current.is_empty() {
-                    combinators.push(' ');
+                if pending_space {
+                    if !compounds.is_empty() && combinators.len() < compounds.len() {
+                        combinators.push(' ');
+                    }
+                    pending_space = false;
                 }
-                pending_space = false;
                 current.push(ch);
             }
         }
@@ -626,12 +657,8 @@ fn matches_selector_group(doc: &DomDocument, node: usize, selector: &str) -> boo
     if !current.is_empty() {
         compounds.push(current);
     }
-    if compounds.is_empty() {
+    if compounds.is_empty() || combinators.len() + 1 != compounds.len() {
         return false;
-    }
-    // A space encountered after a compound but before a combinator was already pushed.
-    while combinators.len() + 1 > compounds.len() {
-        combinators.remove(0);
     }
     if compounds.len() == 1 {
         return match_compound(doc, node, &compounds[0]);

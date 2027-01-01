@@ -1,0 +1,134 @@
+use lens_lite::css::{matches_selector, StyleSheet};
+use lens_lite::dom_arena::DomDocument;
+use lens_lite::layout::{compute_layout, compute_styles};
+use lens_lite::render::render_pdf;
+
+#[test]
+fn mixed_descendant_and_child_combinators_match_correctly() {
+    let html = r#"<!doctype html><html><head><style>
+        div span > em { color: #ff0000; }
+    </style></head><body>
+        <div><section><span><em id="match">MATCH</em></span></section></div>
+        <div><em id="other">OTHER</em></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let body = doc.body().unwrap();
+    let style = StyleSheet::parse(&doc);
+    let match_id = doc.query_selector(doc.root, "#match").unwrap();
+    let other_id = doc.query_selector(doc.root, "#other").unwrap();
+    let sheet_rule = style.rules.first().unwrap();
+    assert!(matches_selector(&doc, match_id, &sheet_rule.selectors[0]));
+    assert!(!matches_selector(&doc, other_id, &sheet_rule.selectors[0]));
+    let map = compute_styles(&doc);
+    assert_eq!(map[&match_id].color, "#ff0000");
+    assert_eq!(map[&other_id].color, "#000000");
+    let _ = body;
+}
+
+#[test]
+fn box_shorthands_and_ua_defaults_apply() {
+    let html = r#"<!doctype html><html><body>
+        <div id="x" style="margin: 1px 2px 3px 4px; padding: 5px 6px 7px"></div>
+        <div id="y" style="margin: 9px 10px"></div>
+        <h1 id="h">Heading</h1>
+        <p id="p">Paragraph</p>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let map = compute_styles(&doc);
+    let body = doc.body().unwrap();
+    assert_eq!(map[&body].margin_top, 8.0);
+    assert_eq!(map[&body].margin_left, 8.0);
+    let x = doc.query_selector(doc.root, "#x").unwrap();
+    assert_eq!((map[&x].margin_top, map[&x].margin_right, map[&x].margin_bottom, map[&x].margin_left), (1.0, 2.0, 3.0, 4.0));
+    assert_eq!((map[&x].padding_top, map[&x].padding_right, map[&x].padding_bottom, map[&x].padding_left), (5.0, 6.0, 7.0, 6.0));
+    let y = doc.query_selector(doc.root, "#y").unwrap();
+    assert_eq!((map[&y].margin_top, map[&y].margin_right, map[&y].margin_bottom, map[&y].margin_left), (9.0, 10.0, 9.0, 10.0));
+    let h = doc.query_selector(doc.root, "#h").unwrap();
+    assert_eq!(map[&h].font_size, 32.0);
+    assert_eq!(map[&h].font_weight, "700");
+    assert!((map[&h].margin_top - 21.44).abs() < 0.01);
+    let p = doc.query_selector(doc.root, "#p").unwrap();
+    assert_eq!(map[&p].margin_top, 16.0);
+    assert_eq!(map[&p].margin_bottom, 16.0);
+}
+
+#[test]
+fn hidden_media_and_tables_are_skipped_but_visible_ones_fail_explicitly() {
+    let hidden = r#"<!doctype html><html><body>
+        <div style="display: none"><img src="x"><table><tr><td>hidden</td></tr></table><video></video></div>
+        <p>VISIBLE_TEXT</p>
+    </body></html>"#;
+    let doc = DomDocument::parse(hidden, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    assert!(layout.items.iter().any(|item| item.text.as_deref() == Some("VISIBLE_TEXT")));
+
+    let img = r#"<!doctype html><html><body><img src="x"></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(img, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("img"), "{}", err.message);
+
+    let table = r#"<!doctype html><html><body><table><tr><td>cell</td></tr></table></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(table, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("table"), "{}", err.message);
+}
+
+#[test]
+fn text_align_offsets_lines_and_bold_uses_bold_pdf_font() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        .left { width: 400px; }
+        .center { width: 400px; text-align: center; }
+        .right { width: 400px; text-align: right; }
+    </style></head><body>
+        <div class="left">AB</div>
+        <div class="center">AB</div>
+        <div class="right">AB</div>
+        <p style="font-weight: 700">BOLD_TEXT</p>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let text_x: Vec<f64> = layout
+        .items
+        .iter()
+        .filter(|item| item.text.as_deref() == Some("AB"))
+        .map(|item| item.x)
+        .collect();
+    let advance = 12.0 * 2.0;
+    assert_eq!(text_x.len(), 3, "{text_x:?}");
+    assert!((text_x[0] - 0.0).abs() < 0.01, "{text_x:?}");
+    assert!((text_x[1] - (400.0 - advance) / 2.0).abs() < 0.01, "{text_x:?}");
+    assert!((text_x[2] - (400.0 - advance)).abs() < 0.01, "{text_x:?}");
+    let (pdf, _) = render_pdf(&doc, 800.0).unwrap();
+    let pdf_text = String::from_utf8_lossy(&pdf);
+    assert!(pdf_text.contains("Helvetica-Bold"), "PDF missing bold font resource");
+    assert!(pdf_text.contains("/F2 16 Tf"), "bold text did not select bold font");
+    assert!(pdf_text.contains("BOLD_TEXT"), "bold text missing from PDF");
+}
+
+#[test]
+fn bold_text_renders_more_glyph_pixels_in_png() {
+    fn non_white_pixels(weight: &str) -> usize {
+        let html = format!(
+            r#"<!doctype html><html><head><style>body {{ margin: 0px; }} div {{ font-size: 8px; color: #000000; font-weight: {weight}; }}</style></head><body><div>I</div></body></html>"#
+        );
+        let doc = DomDocument::parse(&html, 1);
+        let (png, _) = lens_lite::render::render_png(&doc, 800.0).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buffer = vec![0u8; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buffer).unwrap();
+        let channels = info.color_type.samples();
+        let mut count = 0;
+        for pixel in buffer[..info.buffer_size()].chunks_exact(channels) {
+            if pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255 {
+                count += 1;
+            }
+        }
+        count
+    }
+    let normal = non_white_pixels("400");
+    let bold = non_white_pixels("700");
+    assert!(normal > 0, "normal glyph did not render");
+    assert!(bold > normal, "bold glyph pixels ({bold}) should exceed normal ({normal})");
+}

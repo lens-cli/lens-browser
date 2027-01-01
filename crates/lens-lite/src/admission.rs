@@ -7,7 +7,6 @@ struct Waiter {
     id: u64,
     target_id: String,
     tenant: String,
-    deadline: Instant,
 }
 
 struct State {
@@ -93,7 +92,6 @@ impl Admission {
             id: waiter_id,
             target_id: target_id.to_string(),
             tenant: tenant.to_string(),
-            deadline,
         });
         loop {
             let now = Instant::now();

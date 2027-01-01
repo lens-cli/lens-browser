@@ -2,15 +2,15 @@
   "schemaVersion": 1,
   "generatedAt": "2027-01-01T17:30:00Z",
   "baseline": "benchmarks/chromium-headless-baseline.json",
-  "note": "Extraction parity is verified by crates/lens-lite/tests/corpus.rs and tests/js.rs. Lite rendering is supported only for the documented CSS subset; pages outside it route to Chromium. Pixel-level visual parity is tracked per page when both engines render the supported corpus.",
+  "note": "Extraction parity is verified by crates/lens-lite/tests/corpus.rs and tests/js.rs. Lite layout/render supports the documented CSS subset (UA block margins/headings, 1-4 value box shorthands, text-align, font-weight) and fails explicitly outside it; pages outside the subset route to Chromium. PNG typography uses the built-in bitmap font, so pixel parity is structural/box-level, not glyph-exact. Chromium pixel diffing is not gated in CI yet.",
   "pages": [
-    { "id": "static", "path": "/static.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "not-gated-basic-boxes" },
-    { "id": "static-form", "path": "/static-form.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "not-gated-basic-boxes" },
-    { "id": "js-xhr", "path": "/js-xhr.html", "extractionParity": true, "liteRender": "unsupported-chromium-only", "visualParity": "chromium-only" },
-    { "id": "spa", "path": "/spa.html", "extractionParity": true, "liteRender": "unsupported-chromium-only", "visualParity": "chromium-only" },
-    { "id": "auth", "path": "/auth.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "not-gated-basic-boxes" },
-    { "id": "interaction", "path": "/interaction.html", "extractionParity": true, "liteRender": "supported-static-interaction", "visualParity": "not-gated-basic-boxes" },
-    { "id": "render-basic", "path": "/render-basic.html", "extractionParity": true, "liteRender": "supported", "visualParity": "box-colors-verified-in-lite-render-test" },
+    { "id": "static", "path": "/static.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "static-form", "path": "/static-form.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "js-xhr", "path": "/js-xhr.html", "extractionParity": true, "liteRender": "supported-after-js", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "spa", "path": "/spa.html", "extractionParity": true, "liteRender": "supported-after-js", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "auth", "path": "/auth.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "interaction", "path": "/interaction.html", "extractionParity": true, "liteRender": "supported-static-interaction", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
+    { "id": "render-basic", "path": "/render-basic.html", "extractionParity": true, "liteRender": "supported", "visualParity": "box-colors-and-text-placement-verified-in-lite-render-tests" },
     { "id": "render-unsupported", "path": "/render-unsupported.html", "extractionParity": true, "liteRender": "unsupported-capability", "visualParity": "chromium-only" }
   ]
 }
