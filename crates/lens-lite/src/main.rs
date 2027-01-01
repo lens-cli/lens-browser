@@ -227,7 +227,10 @@ impl WorkerHandle {
                         return format!("worker_crashed: signal {signal}");
                     }
                 }
-                if status.code() == Some(134) || status.code() == Some(3) {
+                if status.code() == Some(134)
+                    || status.code() == Some(3)
+                    || status.code() == Some(0xC000_0409u32 as i32)
+                {
                     return "resource_limit_exceeded: worker aborted under heap cap".to_string();
                 }
                 format!("worker_crashed: exit status {status}")
@@ -347,7 +350,21 @@ fn process_rss_bytes(pid: u32) -> Option<u64> {
             .output()
             .ok()?;
         let text = String::from_utf8_lossy(&output.stdout).to_string();
-        let field = text.trim().rsplit(',').next()?.trim().trim_matches('"');
+        let line = text.lines().next()?;
+        let mut fields = Vec::new();
+        let mut current = String::new();
+        let mut quoted = false;
+        for ch in line.chars() {
+            match ch {
+                '"' => quoted = !quoted,
+                ',' if !quoted => {
+                    fields.push(std::mem::take(&mut current));
+                }
+                _ => current.push(ch),
+            }
+        }
+        fields.push(current);
+        let field = fields.last()?;
         let digits: String = field.chars().filter(|ch| ch.is_ascii_digit()).collect();
         let kb: u64 = digits.parse().ok()?;
         Some(kb * 1024)
