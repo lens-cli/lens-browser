@@ -100,3 +100,6 @@ See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, a
 | S030 proof pack completion | partial (M0–M2 recorded) | @Hawk/@Latch | Full proof pack waits on S021–S023/S031 + S028 review | All feature-level AC proofs captured; gate report signed |
 | Legacy JS oracle retirement | pending | @Latch | `src/`/`test/` still run in CI during Rust transition | Delete JS modules once Rust parity is confirmed for remaining core tests |
 | Lite recording format | GIF (playable) | @Latch | Pure-Rust encoder avoids external codec dependency | If WebM/MP4 required, add in-process codec and playable-file fixture |
+
+
+Gate summary: `docs/gate-report.md`.

@@ -206,6 +206,25 @@ fn ownership_lifetime_mutation_document_replacement_and_teardown() {
     assert_eq!(parsed["pageTwo"], "PAGE_TWO_ONLY");
     assert!(parsed["text"].as_str().unwrap().contains("PAGE_TWO"), "{leakage}");
 
+    // Page JS has no Node/filesystem APIs and file:// fetch is refused without file contents.
+    let isolated = cdp.send(
+        "Runtime.evaluate",
+        json!({ "expression": "JSON.stringify({ process: typeof process, require: typeof require, module: typeof module })" }),
+        Some(&session),
+    ).unwrap();
+    let globals: Value = serde_json::from_str(isolated["result"]["value"].as_str().unwrap()).unwrap();
+    assert_eq!(globals["process"], "undefined");
+    assert_eq!(globals["require"], "undefined");
+    assert_eq!(globals["module"], "undefined");
+    let file_fetch = cdp.send(
+        "Runtime.evaluate",
+        json!({ "expression": "fetch('file:///etc/passwd').then(function(r){ return 'LEAK:' + r.text(); }).catch(function(e){ return 'REJECTED:' + e.message; })" }),
+        Some(&session),
+    ).unwrap();
+    let file_value = file_fetch["result"]["value"].as_str().unwrap();
+    assert!(file_value.contains("REJECTED"), "file:// fetch should reject: {file_value}");
+    assert!(!file_value.contains("root:"), "file:// content leaked: {file_value}");
+
     // Teardown leaves no dangling runtime and the server exits cleanly.
     let closed = cdp.send("Target.closeTarget", json!({ "targetId": target }), None).unwrap();
     assert_eq!(closed["success"], true);
@@ -459,6 +478,8 @@ document.getElementById('name').addEventListener('input', function (event) {
 </body></html>"#
         } else if path.starts_with("/unsupported") {
             r#"<!doctype html><html><head><style>#flex { display: flex; }</style></head><body><button id="flex">Flex</button><p>UNSUPPORTED_PAGE_TEXT</p></body></html>"#
+        } else if path.starts_with("/media") {
+            r#"<!doctype html><html><head><title>Media</title></head><body><video id="v"></video><p>MEDIA_PAGE_TEXT</p></body></html>"#
         } else {
             r#"<!doctype html><html><head><title>Render</title><style>body { margin: 0px; } #red { width: 100px; height: 80px; background-color: #ff0000; } #blue { width: 100px; height: 40px; background-color: #0000ff; color: #ffffff; }</style></head><body><div id="red"></div><div id="blue">RENDER_OK</div></body></html>"#
         };
@@ -498,6 +519,15 @@ document.getElementById('name').addEventListener('input', function (event) {
     assert!(screenshot_err.message.contains("unsupported_capability"), "{}", screenshot_err.message);
     let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
     assert!(text["text"].as_str().unwrap().contains("UNSUPPORTED_PAGE_TEXT"));
+
+    // WebGL/media elements are explicitly unsupported for layout/rendering but readable.
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/media") }), Some(&session)).unwrap();
+    let media_layout = cdp.send("LP.layout", json!({}), Some(&session)).unwrap_err();
+    assert!(media_layout.message.contains("unsupported_capability"), "{}", media_layout.message);
+    let media_shot = cdp.send("Page.captureScreenshot", json!({ "format": "png" }), Some(&session)).unwrap_err();
+    assert!(media_shot.message.contains("unsupported_capability"), "{}", media_shot.message);
+    let media_text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    assert!(media_text["text"].as_str().unwrap().contains("MEDIA_PAGE_TEXT"), "{media_text}");
 
     // Rendering supported corpus: PNG pixels match box background; PDF is valid.
     cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/render") }), Some(&session)).unwrap();

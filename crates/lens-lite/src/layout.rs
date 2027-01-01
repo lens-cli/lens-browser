@@ -313,6 +313,20 @@ pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutRe
         items: Vec::new(),
         boxes: HashMap::new(),
     };
+    let mut unsupported_element: Option<String> = None;
+    doc.walk_elements(doc.root, &mut |id| {
+        if unsupported_element.is_some() {
+            return;
+        }
+        if let Some(tag) = doc.tag_name(id) {
+            if matches!(tag, "canvas" | "video" | "audio" | "iframe" | "img" | "picture" | "svg" | "object" | "embed") {
+                unsupported_element = Some(format!("unsupported element <{tag}> for lite layout/rendering"));
+            }
+        }
+    });
+    if let Some(message) = unsupported_element {
+        return Err(LayoutFailure::unsupported(message));
+    }
     let mut cursor = (0.0, 0.0);
     let mut line = (0.0, 0.0);
     let html = doc.document_element().ok_or_else(|| LayoutFailure::failed("Document has no root element"))?;
