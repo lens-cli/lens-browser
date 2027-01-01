@@ -282,6 +282,80 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.download", serde_json::Value::Object(params))
         }
+        "page.frames" => {
+            let params = base_target("page.frames")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.frames", serde_json::Value::Object(params))
+        }
+        "page.frame-text" => {
+            let frame = require(1, "frame")?;
+            let mut params = base_target("page.frame-text")?;
+            params.insert("frame".to_string(), json!(frame));
+            let mut client = ensure_daemon()?;
+            client.request("page.frame-text", serde_json::Value::Object(params))
+        }
+        "page.frame-eval" => {
+            let frame = require(1, "frame")?;
+            let expression = require(2, "expr")?;
+            let mut params = base_target("page.frame-eval")?;
+            params.insert("frame".to_string(), json!(frame));
+            params.insert("expression".to_string(), json!(expression));
+            let mut client = ensure_daemon()?;
+            client.request("page.frame-eval", serde_json::Value::Object(params))
+        }
+        "page.wait-network" => {
+            let pattern = require(1, "pattern")?;
+            let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(10_000);
+            let mut params = base_target("page.wait-network")?;
+            params.insert("pattern".to_string(), json!(pattern));
+            params.insert("timeoutMs".to_string(), json!(timeout_ms));
+            let mut client = ensure_daemon()?;
+            client.request("page.wait-network", serde_json::Value::Object(params))
+        }
+        "page.trace" => {
+            let path = require(1, "file")?;
+            let mut params = base_target("page.trace")?;
+            params.insert("path".to_string(), json!(path));
+            let mut client = ensure_daemon()?;
+            client.request("page.trace", serde_json::Value::Object(params))
+        }
+        "page.profiler" => {
+            let path = require(1, "file")?;
+            let mut params = base_target("page.profiler")?;
+            params.insert("path".to_string(), json!(path));
+            if let Some(duration) = positional.get(2).and_then(|value| value.parse::<u64>().ok()) {
+                params.insert("durationMs".to_string(), json!(duration));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.profiler", serde_json::Value::Object(params))
+        }
+        "page.vitals" => {
+            let params = base_target("page.vitals")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.vitals", serde_json::Value::Object(params))
+        }
+        "page.a11y" => {
+            let params = base_target("page.a11y")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.a11y", serde_json::Value::Object(params))
+        }
+        "page.highlight" => {
+            let reference = require(1, "ref")?;
+            let mut params = base_target("page.highlight")?;
+            params.insert("ref".to_string(), json!(reference));
+            let mut client = ensure_daemon()?;
+            client.request("page.highlight", serde_json::Value::Object(params))
+        }
+        "page.react" => {
+            let params = base_target("page.react")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.react", serde_json::Value::Object(params))
+        }
+        "page.errors" => {
+            let params = base_target("page.errors")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.errors", serde_json::Value::Object(params))
+        }
         "page.fill" => {
             let reference = require(1, "ref")?;
             let value = positional.get(2).cloned().unwrap_or_default();

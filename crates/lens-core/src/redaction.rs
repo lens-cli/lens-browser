@@ -109,7 +109,7 @@ pub fn redacted_headers(headers: &Value) -> Value {
             out.insert(key, Value::String("[REDACTED]".to_string()));
         } else {
             let redacted = match value {
-                Value::String(text) => Value::String(redact_urls_in_text(text)),
+                Value::String(text) => Value::String(redact_text(text)),
                 other => redact_json(other),
             };
             out.insert(key, redacted);
@@ -142,7 +142,51 @@ pub fn redact_json(value: &Value) -> Value {
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
-        Value::String(text) => Value::String(redact_urls_in_text(text)),
+        Value::String(text) => Value::String(redact_text(text)),
         other => other.clone(),
     }
+}
+
+
+pub fn redact_text(text: &str) -> String {
+    let with_urls = redact_urls_in_text(text);
+    let parts: Vec<&str> = with_urls.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < parts.len() {
+        let raw = parts[index];
+        let cleaned = raw.trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-' && ch != ':' && ch != '=');
+        if let Some((key, _)) = cleaned.split_once('=') {
+            let key = key.trim_end_matches(':');
+            if sensitive_key(key) {
+                out.push("[REDACTED]".to_string());
+                index += 1;
+                continue;
+            }
+        }
+        if let Some(key) = cleaned.strip_suffix(':') {
+            if sensitive_key(key) {
+                out.push(raw.to_string());
+                index += 1;
+                if index < parts.len() && parts[index].eq_ignore_ascii_case("bearer") {
+                    out.push(parts[index].to_string());
+                    index += 1;
+                }
+                if index < parts.len() {
+                    out.push("[REDACTED]".to_string());
+                    index += 1;
+                }
+                continue;
+            }
+        }
+        if raw.eq_ignore_ascii_case("bearer") && index + 1 < parts.len() {
+            out.push(raw.to_string());
+            out.push("[REDACTED]".to_string());
+            index += 2;
+            continue;
+        }
+        out.push(raw.to_string());
+        index += 1;
+    }
+    out.join(" ")
 }

@@ -977,6 +977,7 @@ pub fn console_messages(cdp: &mut CdpClient, session: &str) -> Result<Value, Len
                             .join(" ")
                     })
                     .unwrap_or_default();
+                let text = crate::redaction::redact_text(&text);
                 messages.push(json!({ "level": kind, "text": text }));
                 if kind == "error" || kind == "assert" {
                     errors.push(json!({ "level": kind, "text": messages.last().unwrap()["text"].clone() }));
@@ -991,12 +992,13 @@ pub fn console_messages(cdp: &mut CdpClient, session: &str) -> Result<Value, Len
                     .and_then(Value::as_str)
                     .unwrap_or("Uncaught exception")
                     .to_string();
+                let text = crate::redaction::redact_text(&text);
                 errors.push(json!({ "level": "exception", "text": text }));
             }
             Some("Log.entryAdded") => {
                 let entry = event.get("params").and_then(|params| params.get("entry")).cloned().unwrap_or(Value::Null);
                 let level = entry.get("level").and_then(Value::as_str).unwrap_or("info").to_string();
-                let text = entry.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                let text = crate::redaction::redact_text(entry.get("text").and_then(Value::as_str).unwrap_or(""));
                 messages.push(json!({ "level": level, "text": text }));
                 if level == "error" {
                     errors.push(json!({ "level": "error", "text": text }));
@@ -1006,4 +1008,151 @@ pub fn console_messages(cdp: &mut CdpClient, session: &str) -> Result<Value, Len
         }
     }
     Ok(json!({ "messages": messages, "errors": errors }))
+}
+
+
+pub fn list_frames(cdp: &mut CdpClient, session: &str) -> Result<Value, LensError> {
+    let tree = cdp.send("Page.getFrameTree", json!({}), Some(session))?;
+    fn flatten(frame: &Value, parent: Option<&str>, out: &mut Vec<Value>) {
+        let node = frame.get("frame").cloned().unwrap_or(Value::Null);
+        let id = node.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut item = json!({
+            "id": id,
+            "parentId": parent,
+            "name": node.get("name").cloned().unwrap_or(Value::Null),
+            "url": crate::redaction::redact_url(node.get("url").and_then(Value::as_str).unwrap_or("")),
+            "mimeType": node.get("mimeType").cloned().unwrap_or(Value::Null),
+        });
+        if let Some(origin) = node.get("securityOrigin") {
+            item["securityOrigin"] = json!(crate::redaction::redact_url(origin.as_str().unwrap_or("")));
+        }
+        out.push(item);
+        if let Some(children) = frame.get("childFrames").and_then(Value::as_array) {
+            for child in children {
+                flatten(child, Some(id.as_str()), out);
+            }
+        }
+    }
+    let mut frames = Vec::new();
+    if let Some(root) = tree.get("frameTree") {
+        flatten(root, None, &mut frames);
+    }
+    Ok(Value::Array(frames))
+}
+
+pub fn frame_evaluate(
+    cdp: &mut CdpClient,
+    session: &str,
+    frame_ref: &str,
+    expression: &str,
+) -> Result<Value, LensError> {
+    let frames = list_frames(cdp, session)?;
+    let frame = frames
+        .as_array()
+        .and_then(|items| {
+            items.iter().find(|frame| {
+                let id = frame.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = frame.get("name").and_then(Value::as_str).unwrap_or("");
+                let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
+                id == frame_ref || (!name.is_empty() && name == frame_ref) || (!url.is_empty() && (url == frame_ref || url.contains(frame_ref)))
+            })
+        })
+        .cloned()
+        .ok_or_else(|| {
+            LensError::failure(
+                "frame_not_found",
+                format!("No frame matches \"{frame_ref}\". Use page.frames to list frames."),
+            )
+            .with_details(json!({ "frames": frames }))
+        })?;
+    let frame_id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let world = cdp.send(
+        "Page.createIsolatedWorld",
+        json!({ "frameId": frame_id, "worldName": "lens", "grantUniveralAccess": true }),
+        Some(session),
+    )?;
+    let context_id = world
+        .get("executionContextId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| LensError::failure("frame_error", "Frame execution context was not created."))?;
+    let result = cdp.send(
+        "Runtime.evaluate",
+        json!({
+            "expression": expression,
+            "contextId": context_id,
+            "returnByValue": true,
+            "awaitPromise": true,
+        }),
+        Some(session),
+    )?;
+    if let Some(exception) = result.get("exceptionDetails") {
+        return Err(LensError::failure(
+            "frame_evaluate",
+            format!("Frame evaluation failed: {exception}"),
+        ));
+    }
+    Ok(result
+        .get("result")
+        .and_then(|value| value.get("value"))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn network_pattern_match(pattern: &str, url: &str) -> bool {
+    if pattern == "*" || pattern.is_empty() {
+        return true;
+    }
+    if !pattern.contains('*') {
+        return url.contains(pattern);
+    }
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut position = 0usize;
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        match url[position..].find(part) {
+            Some(found) => {
+                if index == 0 && found != 0 {
+                    return false;
+                }
+                position += found + part.len();
+            }
+            None => return false,
+        }
+    }
+    parts.last().map(|last| last.is_empty() || url.ends_with(last)).unwrap_or(true)
+}
+
+pub fn wait_for_network(
+    cdp: &mut CdpClient,
+    session: &str,
+    pattern: &str,
+    timeout_ms: u64,
+) -> Result<Value, LensError> {
+    let started = Instant::now();
+    loop {
+        let raw = evaluate_string(
+            cdp,
+            session,
+            "JSON.stringify(performance.getEntriesByType('resource').map(entry => entry.name))",
+        )?;
+        let entries: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        if let Some(matched) = entries.iter().find(|url| network_pattern_match(pattern, url)) {
+            return Ok(json!({
+                "matched": true,
+                "url": crate::redaction::redact_url(matched),
+                "waitedMs": started.elapsed().as_secs_f64() * 1000.0,
+            }));
+        }
+        if started.elapsed() >= Duration::from_millis(timeout_ms) {
+            return Err(LensError::new(
+                "wait_timeout",
+                format!("Timed out waiting for network request matching \"{pattern}\" after {timeout_ms} ms."),
+                crate::error::EXIT_TIMEOUT,
+            )
+            .with_details(json!({ "pattern": pattern, "resources": entries.len() })));
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
 }

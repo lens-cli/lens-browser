@@ -2015,6 +2015,325 @@ fn handle_method(
                 )),
             }
         }
+        "page.frames" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.frames")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let frames = crate::page::list_frames(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "frames": frames }))
+        }
+        "page.frame-text" => {
+            let frame_ref = params.get("frame").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.frame-text")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let text = crate::page::frame_evaluate(&mut cdp, &page_session, frame_ref, "document.body ? document.body.innerText : ''")?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "frame": frame_ref, "text": text }))
+        }
+        "page.frame-eval" => {
+            let frame_ref = params.get("frame").and_then(Value::as_str).unwrap_or("");
+            let expression = params.get("expression").and_then(Value::as_str).unwrap_or("");
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.frame-eval")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let value = crate::page::frame_evaluate(&mut cdp, &page_session, frame_ref, expression)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "frame": frame_ref, "value": value }))
+        }
+        "page.wait-network" => {
+            let pattern = params.get("pattern").and_then(Value::as_str).unwrap_or("*");
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(10_000);
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.wait-network")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::wait_for_network(&mut cdp, &page_session, pattern, timeout_ms)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "pattern": pattern, "matched": result["matched"], "url": result["url"], "waitedMs": result["waitedMs"] }))
+        }
+        "page.trace" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", "page.trace requires a file path."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.trace")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.take_events();
+            cdp.send(
+                "Tracing.start",
+                json!({
+                    "categories": "devtools.timeline,blink.user_timing,loading,network",
+                    "transferMode": "ReportEvents"
+                }),
+                None,
+            )?;
+            let _ = cdp.evaluate(&page_session, "performance.now(); new Promise(resolve => setTimeout(() => resolve(performance.now()), 150))")?;
+            let end_result = cdp.send("Tracing.end", json!({}), None)?;
+            let mut trace_events: Vec<Value> = Vec::new();
+            if let Some(items) = end_result.get("traceEvents").and_then(Value::as_array) {
+                trace_events.extend(items.iter().cloned());
+            }
+            let started = Instant::now();
+            let mut completed = false;
+            while started.elapsed() < Duration::from_millis(2500) {
+                let _ = cdp.evaluate(&page_session, "0");
+                let events = cdp.take_events();
+                for event in events {
+                    match event.get("method").and_then(Value::as_str) {
+                        Some("Tracing.dataCollected") => {
+                            if let Some(items) = event.get("params").and_then(|p| p.get("value")).and_then(Value::as_array) {
+                                trace_events.extend(items.iter().cloned());
+                            }
+                        }
+                        Some("Tracing.tracingComplete") => completed = true,
+                        _ => {}
+                    }
+                }
+                if completed || (!trace_events.is_empty() && started.elapsed() > Duration::from_millis(300)) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            let redacted: Vec<Value> = trace_events.iter().map(crate::redaction::redact_json).collect();
+            let document = json!({ "traceEvents": redacted });
+            let bytes = serde_json::to_vec_pretty(&document).map_err(|err| LensError::failure("trace_error", err.to_string()))?;
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(path, &bytes)?;
+            cdp.close();
+            Ok(json!({
+                "sessionId": session_id,
+                "file": path,
+                "bytes": bytes.len(),
+                "events": redacted.len(),
+                "redacted": true,
+            }))
+        }
+        "page.profiler" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", "page.profiler requires a file path."));
+            }
+            let duration_ms = params.get("durationMs").and_then(Value::as_u64).unwrap_or(400).clamp(50, 5000);
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.profiler")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            cdp.send("Profiler.enable", json!({}), Some(&page_session))?;
+            cdp.send("Profiler.start", json!({}), Some(&page_session))?;
+            let expression = format!(
+                "(() => {{ const end = performance.now() + {duration_ms}; let x = 0; while (performance.now() < end) {{ x += Math.sqrt(x + 1); }} return x; }})()"
+            );
+            let _ = cdp.evaluate(&page_session, &expression)?;
+            let stopped = cdp.send("Profiler.stop", json!({}), Some(&page_session))?;
+            let raw_profile = stopped.get("profile").cloned().unwrap_or(Value::Null);
+            let profile = crate::redaction::redact_json(&raw_profile);
+            let nodes = profile.get("nodes").and_then(Value::as_array).map(|items| items.len()).unwrap_or(0);
+            let samples = profile.get("samples").and_then(Value::as_array).map(|items| items.len()).unwrap_or(0);
+            let bytes = serde_json::to_vec_pretty(&profile).map_err(|err| LensError::failure("profiler_error", err.to_string()))?;
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(path, &bytes)?;
+            cdp.close();
+            Ok(json!({
+                "sessionId": session_id,
+                "file": path,
+                "bytes": bytes.len(),
+                "nodes": nodes,
+                "samples": samples,
+                "redacted": true,
+            }))
+        }
+        "page.vitals" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.vitals")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let expression = r#"JSON.stringify((() => {
+  const nav = performance.getEntriesByType('navigation')[0] || {};
+  const paint = performance.getEntriesByType('paint');
+  const fp = paint.find(entry => entry.name === 'first-paint');
+  const fcp = paint.find(entry => entry.name === 'first-contentful-paint');
+  return {
+    url: location.href,
+    title: document.title,
+    responseStartMs: nav.responseStart ?? null,
+    domContentLoadedMs: nav.domContentLoadedEventEnd ?? null,
+    loadMs: nav.loadEventEnd ?? null,
+    firstPaintMs: fp ? fp.startTime : null,
+    firstContentfulPaintMs: fcp ? fcp.startTime : null,
+    resourceCount: performance.getEntriesByType('resource').length,
+  };
+})())"#;
+            let raw = cdp.evaluate(&page_session, expression)?;
+            let mut vitals: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({}));
+            if let Some(url) = vitals.get("url").and_then(Value::as_str) {
+                vitals["url"] = json!(crate::redaction::redact_url(url));
+            }
+            let _ = cdp.send("Performance.enable", json!({}), Some(&page_session));
+            let mut metrics = serde_json::Map::new();
+            if let Ok(value) = cdp.send("Performance.getMetrics", json!({}), Some(&page_session)) {
+                if let Some(items) = value.get("metrics").and_then(Value::as_array) {
+                    for metric in items {
+                        if let (Some(name), Some(metric_value)) = (metric.get("name").and_then(Value::as_str), metric.get("value")) {
+                            if matches!(name, "JSHeapUsedSize" | "JSHeapTotalSize" | "Nodes" | "Documents" | "LayoutCount" | "TaskDuration") {
+                                metrics.insert(name.to_string(), metric_value.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "vitals": vitals, "metrics": metrics, "redacted": true }))
+        }
+        "page.a11y" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.a11y")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.send("Accessibility.enable", json!({}), Some(&page_session));
+            let tree = cdp.send("Accessibility.getFullAXTree", json!({}), Some(&page_session))?;
+            let mut role_counts = serde_json::Map::new();
+            let mut issues = Vec::new();
+            let nodes = tree.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
+            for node in &nodes {
+                if node.get("ignored").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let role = node
+                    .get("role")
+                    .and_then(|role| role.get("value"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                let name = node
+                    .get("name")
+                    .and_then(|name| name.get("value"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let count = role_counts.get(&role).and_then(Value::as_u64).unwrap_or(0) + 1;
+                role_counts.insert(role.clone(), json!(count));
+                if name.trim().is_empty() && matches!(role.as_str(), "button" | "link" | "image" | "img" | "textbox" | "checkbox" | "radio" | "combobox") {
+                    issues.push(json!({
+                        "nodeId": node.get("nodeId").cloned().unwrap_or(Value::Null),
+                        "role": role,
+                        "reason": "missing-accessible-name",
+                    }));
+                }
+            }
+            cdp.close();
+            Ok(json!({
+                "sessionId": session_id,
+                "nodeCount": nodes.len(),
+                "roles": role_counts,
+                "issues": issues,
+                "redacted": true,
+            }))
+        }
+        "page.highlight" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.highlight requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.highlight")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.send("DOM.enable", json!({}), Some(&page_session));
+            cdp.send("Overlay.enable", json!({}), Some(&page_session))?;
+            let document = cdp.send("DOM.getDocument", json!({ "depth": 0 }), Some(&page_session))?;
+            let root_id = document
+                .get("root")
+                .and_then(|root| root.get("nodeId"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let queried = cdp.send(
+                "DOM.querySelector",
+                json!({ "nodeId": root_id, "selector": selector }),
+                Some(&page_session),
+            )?;
+            let node_id = queried.get("nodeId").and_then(Value::as_i64).unwrap_or(0);
+            if node_id == 0 {
+                cdp.close();
+                return Err(LensError::failure("highlight_failed", "Could not locate element to highlight."));
+            }
+            cdp.send(
+                "Overlay.highlightNode",
+                json!({
+                    "nodeId": node_id,
+                    "highlightConfig": {
+                        "showInfo": true,
+                        "contentColor": { "r": 111, "g": 168, "b": 220, "a": 0.66 },
+                        "borderColor": { "r": 255, "g": 0, "b": 0, "a": 0.8 },
+                    }
+                }),
+                Some(&page_session),
+            )?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "ref": reference, "highlighted": true, "nodeId": node_id }))
+        }
+        "page.react" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.react")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let script = r#"(() => {
+  const roots = [];
+  const seen = new Set();
+  const summarize = (fiber, depth) => {
+    if (!fiber || depth > 12 || seen.has(fiber)) return null;
+    seen.add(fiber);
+    let type = fiber.type;
+    let name = typeof type === 'string' ? type : (type && (type.displayName || type.name)) || (fiber.tag === 3 ? 'Text' : fiber.tag === 5 ? 'HostComponent' : 'Unknown');
+    let props = '';
+    if (fiber.memoizedProps && typeof fiber.memoizedProps === 'object') {
+      for (const key of ['id', 'className', 'children', 'text', 'title', 'name', 'value', 'token', 'secret', 'password']) {
+        const value = fiber.memoizedProps[key];
+        if (typeof value === 'string' || typeof value === 'number') props += (props ? ' ' : '') + key + '=' + value;
+      }
+    }
+    const children = [];
+    let child = fiber.child;
+    while (child) {
+      const summary = summarize(child, depth + 1);
+      if (summary) children.push(summary);
+      child = child.sibling;
+    }
+    return { name: String(name), props, children };
+  };
+  for (const el of document.querySelectorAll('*')) {
+    for (const key of Object.keys(el)) {
+      if (key.startsWith('__reactContainer$') || key.startsWith('__reactFiber$')) {
+        let fiber = el[key];
+        if (key.startsWith('__reactContainer$') && fiber && fiber.current) fiber = fiber.current;
+        let top = fiber;
+        while (top && top.return) top = top.return;
+        if (top && !seen.has(top)) {
+          const summary = summarize(top, 0);
+          if (summary) roots.push(summary);
+        }
+      }
+    }
+  }
+  return JSON.stringify({ available: roots.length > 0, rootCount: roots.length, tree: roots });
+})()"#;
+            let raw = cdp.evaluate(&page_session, script)?;
+            let tree: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({ "available": false, "rootCount": 0, "tree": [] }));
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "react": crate::redaction::redact_json(&tree) }))
+        }
+        "page.errors" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.errors")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let captured = crate::page::console_messages(&mut cdp, &page_session)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "errors": captured["errors"], "redacted": true }))
+        }
         "page.eval" => {
             let expression = params.get("expression").and_then(Value::as_str).unwrap_or("");
             let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
