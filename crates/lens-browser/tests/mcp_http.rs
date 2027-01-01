@@ -140,9 +140,9 @@ fn mcp_http_trust_limits_agent_policy_and_snapshot_loop() {
     assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(init["result"]["capabilities"]["resources"].is_object());
     let (_, resources) = rpc(port, token, json!({"jsonrpc":"2.0","id":2,"method":"resources/list","params":{}}));
-    assert_eq!(resources["result"]["resources"][0]["uri"], "lens://skills/lens-browser");
+    assert_eq!(resources["result"]["resources"][0]["uri"], "lens://skills/chromatin");
     assert_eq!(resources["result"]["resources"][0]["version"], env!("CARGO_PKG_VERSION"));
-    let (_, skill) = rpc(port, token, json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"lens://skills/lens-browser"}}));
+    let (_, skill) = rpc(port, token, json!({"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"lens://skills/chromatin"}}));
     let skill_text = skill["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(skill_text.contains("page.open") && skill_text.contains("page.inspect") && skill_text.contains("mcp.http"));
     assert!(skill_text.contains(&format!("version: {}", env!("CARGO_PKG_VERSION"))));

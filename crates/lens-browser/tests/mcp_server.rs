@@ -75,7 +75,7 @@ fn mcp_initialize_list_tools_and_call() {
     };
 
     let init = rpc(&mut stdin, &mut reader, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}));
-    assert_eq!(init["result"]["serverInfo"]["name"], "lens-browser");
+    assert_eq!(init["result"]["serverInfo"]["name"], "chromatin");
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
 
     // notification (no id) gets no response; send initialized next and test tools/list directly.

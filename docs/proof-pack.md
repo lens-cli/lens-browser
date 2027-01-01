@@ -1,4 +1,4 @@
-# Lens Browser Proof Pack (M0–M2 state)
+# Chromatin Proof Pack (M0–M2 state)
 
 Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI runs the same suite on `ubuntu-latest`, `macos-latest`, and `windows-latest` with Node 22. Re-run commands from the repo root; browser-dependent tests skip cleanly when Chromium is absent.
 
@@ -7,7 +7,6 @@ Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI r
 | Check | Command | Result |
 |---|---|---|
 | Rust workspace | `cargo test --workspace` | all tests pass (see per-crate suites below) |
-| Legacy JS oracle | `npm test` | 95/95 pass |
 | CI matrix | GitHub Actions `.github/workflows/ci.yml` | green on ubuntu/macOS/windows for runtime/engine/adapters/MCP/plugins/dashboard/challenge commits |
 
 Per-crate Rust suites (counts from latest local run):
@@ -61,9 +60,9 @@ Reproduce: `cargo test --workspace` (browser tests require Chromium).
 
 ## Integrations and UI (S024–S027, S035)
 
-- MCP stdio: initialize/ping/tools/list/tools/call + `lens://skills/lens-browser` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
+- MCP stdio: initialize/ping/tools/list/tools/call + `lens://skills/chromatin` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
 - MCP HTTP: loopback default; refuses non-loopback bind; missing/wrong bearer 401/403; agent token authorized only for owned profiles; hostile Host/Origin 403; oversized body 413; request read timeouts; same command implementation as CLI (`mcp_http.rs`).
-- Skills bundle: `skills/lens-browser/SKILL.md`, `lens-browser skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
+- Skills bundle: `skills/chromatin/SKILL.md`, `lens-browser skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
 - WebMCP: page `navigator.modelContext.provideContext` tools discovered via `webmcp.tools`/`lens_webmcp_list` and called via `webmcp.call`/`lens_webmcp_call`; results redacted (`plugins_webmcp.rs`).
 - Plugins: opt-in load logged; undeclared permission denied; unknown command denied; failing/timing-out plugin contained with clean errors and runtime survives (`plugins_webmcp.rs`).
 - Flows/batch: record/replay reproduces result; fail-fast vs continue tested; batch per-item isolation (no shared cookies), per-item failure reporting, fail-fast stops, URLs redacted (`flows_batch.rs`).
@@ -98,7 +97,7 @@ See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, a
 | S031 Engine depth (WebGL/media/fidelity/hardening) | partial | @Latch | Lite has no WebGL/media pipeline; Chromium is the eligible engine for those capabilities; worker isolation/hardening and runaway/OOM adversarial tests are in place; `benchmarks/visual-parity.json` tracks per-page support/parity | WebGL/media fixtures pass on supported platforms; pixel visual parity report per supported corpus page; adversarial suite extended to new native surfaces |
 | S028 threat model review | draft authored | @Latch/@Hawk | Requested independent review from @Hawk and confirmation from Isaac/Godel | Reviewed threat model linked from spec; adversarial results attached |
 | S030 proof pack completion | partial (M0–M2 recorded) | @Hawk/@Latch | Full proof pack waits on S021–S023/S031 + S028 review | All feature-level AC proofs captured; gate report signed |
-| Legacy JS oracle retirement | pending | @Latch | `src/`/`test/` still run in CI during Rust transition | Delete JS modules once Rust parity is confirmed for remaining core tests |
+| Legacy JS oracle retirement | complete | @Latch | M0 JavaScript reference modules/tests and npm tooling removed; CI runs Rust-only | Superseded by Rust workspace tests and committed Rust baselines |
 | Lite recording format | GIF (playable) | @Latch | Pure-Rust encoder avoids external codec dependency | If WebM/MP4 required, add in-process codec and playable-file fixture |
 
 

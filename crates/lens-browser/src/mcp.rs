@@ -6,8 +6,8 @@ use lens_core::daemon::ensure_daemon;
 use lens_core::error::{EXIT_FAILURE, EXIT_USAGE, LensError};
 use serde_json::{Value, json};
 
-pub const SKILL_MARKDOWN: &str = include_str!("../../../skills/lens-browser/SKILL.md");
-pub const SKILL_NAME: &str = "lens-browser";
+pub const SKILL_MARKDOWN: &str = include_str!("../../../skills/chromatin/SKILL.md");
+pub const SKILL_NAME: &str = "chromatin";
 
 fn tool_list() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: Vec<&str>| {
@@ -316,13 +316,13 @@ fn handle_message(message: &Value, auth: Option<&AuthContext>) -> Option<Value> 
         "initialize" => respond(json!({
             "protocolVersion": "2025-03-26",
             "capabilities": { "tools": {}, "resources": {} },
-            "serverInfo": { "name": "lens-browser", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": { "name": "chromatin", "version": env!("CARGO_PKG_VERSION") },
         })),
         "ping" => respond(json!({})),
         "tools/list" => respond(tool_list()),
         "resources/list" => respond(json!({
             "resources": [{
-                "uri": "lens://skills/lens-browser",
+                "uri": "lens://skills/chromatin",
                 "name": SKILL_NAME,
                 "description": "Lens Browser agent skill bundle",
                 "mimeType": "text/markdown",
@@ -331,7 +331,7 @@ fn handle_message(message: &Value, auth: Option<&AuthContext>) -> Option<Value> 
         })),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-            if uri != "lens://skills/lens-browser" {
+            if uri != "lens://skills/chromatin" {
                 return error(-32602, format!("Unknown resource: {uri}"));
             }
             respond(json!({

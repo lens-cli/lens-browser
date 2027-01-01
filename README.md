@@ -1,4 +1,6 @@
-# Lens Browser
+# Chromatin
+
+> Product renamed from Lens Browser. The CLI binary is still named `lens-browser` and internal crates/env vars keep `lens-*` names until the technical rename pass.
 
 An agent-first browser: durable per-agent identities on real Chromium plus an in-repo lightweight Rust headless engine for anonymous work, behind one engine contract.
 
@@ -6,14 +8,13 @@ An agent-first browser: durable per-agent identities on real Chromium plus an in
 - **Lite engine (`lens-lite`)** — in-repo Rust engine for cheap anonymous page reads. Each page runs in its own worker process with platform sandboxing, heap/time/RSS caps, SSRF-guarded HTTP, cookie jar, HTML extraction, accessibility snapshots, V8 JavaScript execution (DOM, events, timers, fetch/XHR with CORS/cookies), supported-CSS layout/click/type, and PNG/PDF rendering with sensitive-content redaction. See `docs/adr/0002-rendering.md` and `docs/cdp-protocol.md` for the exact supported contract.
 - **Runtime** — a singleton local daemon owning profiles, sessions, supervisors, locks, engine handshakes, and the command surface. Every CLI and MCP command shares this implementation.
 
-The full feature spec lives in the squad workspace (`.claude/work/features/full-lens-browser/spec/SPEC.md`). Architecture notes are in `CONTEXT.md`, the security boundary in `docs/threat-model.md`, and captured proof results in `docs/proof-pack.md`.
+The full feature spec lives in the squad workspace (`.claude/work/features/full-lens-browser/spec/SPEC.md`). Architecture notes are in `CONTEXT.md`, the security boundary in `docs/threat-model.md`, and captured proof results in `docs/proof-pack.md`. The Rust implementation is authoritative; the M0 JavaScript reference implementation has been retired.
 
 ## Build and test
 
 ```bash
 cargo build --workspace
 cargo test --workspace
-npm test                     # legacy JS reference tests during transition
 ```
 
 Binaries are `target/debug/lens-browser` and `target/debug/lens-lite`. Set `LENS_HOME` to isolate profiles, sessions, vaults, flows, plugins, and adapters (defaults to `~/.lens`). Chromium is discovered via `CHROMIUM_PATH`, `CHROME_PATH`, or standard install locations.
@@ -115,7 +116,7 @@ Flow replay uses the same daemon command path; default stops on first failure, `
 - Lite manifest advertises `js.execute`, `layout.compute/hitTest/visibility`, `input.click/type/fill`, `screenshots.capture`, `pdf.render` with explicit constraints (`modules: no-import-graph`, `webgl/media: unsupported`, supported CSS list).
 
 **MCP, skills, WebMCP, plugins**
-- `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `lens://skills/lens-browser` resource.
+- `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `lens://skills/chromatin` resource.
 - `mcp.http [--bind 127.0.0.1] [--port 8765] [--token-file path] [--allow-non-loopback]` — loopback HTTP MCP requiring `Authorization: Bearer <token>` (operator token or agent identity token restricted to owned profiles), with Host/Origin checks, 1 MiB body limit, and read/write timeouts.
 - `skills [--out <path>]` — versioned agent skill bundle matching the CLI version.
 - `webmcp.tools`, `webmcp.call <tool> [argsJson]` — discover and invoke WebMCP tools provided by the current page through `navigator.modelContext`; results are redacted.

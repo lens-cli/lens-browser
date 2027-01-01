@@ -9,7 +9,7 @@ use lens_core::{LensError, ProfileStore, SessionStore, EXIT_FAILURE, EXIT_OK, EX
 use serde_json::json;
 
 fn usage() -> &'static str {
-    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP and skills:
+    "Chromatin (lens-browser CLI) — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP and skills:
   mcp                       Start the MCP server on stdio
   mcp.http [--bind 127.0.0.1] [--port 8765] [--token-file path] [--allow-non-loopback]
   dashboard [--bind 127.0.0.1] [--port 8766] [--allow-non-loopback]
@@ -145,7 +145,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
     let profiles = ProfileStore::new();
     let sessions = SessionStore::with_store(lens_core::paths::sessions_root(), profiles.clone());
     match command.as_str() {
-        "version" | "--version" => Ok(json!({ "name": "lens-browser", "version": env!("CARGO_PKG_VERSION") })),
+        "version" | "--version" => Ok(json!({ "name": "chromatin", "version": env!("CARGO_PKG_VERSION") })),
         "profile.create" => {
             let name = require(1, "name")?;
             Ok(json!({ "profile": profiles.create(&name)? }))
@@ -1002,7 +1002,7 @@ fn main() -> ExitCode {
         }
     }
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
-        println!("{}", json!({ "ok": true, "name": "lens-browser", "version": env!("CARGO_PKG_VERSION") }));
+        println!("{}", json!({ "ok": true, "name": "chromatin", "version": env!("CARGO_PKG_VERSION") }));
         return ExitCode::SUCCESS;
     }
     match run(&args) {

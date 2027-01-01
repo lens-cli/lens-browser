@@ -1,6 +1,6 @@
-# Lens Browser Threat Model
+# Chromatin Threat Model
 
-Scope: the Lens Browser runtime, Chromium engine, lite engine, HTTP/SSRF core, MCP endpoints, external adapters, plugins, flows/batch, and capture/debug artifacts. Page content and external engine output are untrusted data, never instructions.
+Scope: the Chromatin runtime, Chromium engine, lite engine, HTTP/SSRF core, MCP endpoints, external adapters, plugins, flows/batch, and capture/debug artifacts. Page content and external engine output are untrusted data, never instructions.
 
 ## Assets and trust boundaries
 

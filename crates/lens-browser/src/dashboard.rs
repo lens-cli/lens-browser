@@ -12,7 +12,7 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Lens Browser Dashboard</title>
+<title>Chromatin Dashboard</title>
 <style>
   :root { color-scheme: dark; --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --danger:#f85149; --ok:#3fb950; }
   * { box-sizing: border-box; }
@@ -37,7 +37,7 @@ const DASHBOARD_HTML: &str = r##"<!doctype html>
 </head>
 <body>
 <header>
-  <h1>Lens Browser</h1>
+  <h1>Chromatin</h1>
   <span id="daemon" class="badge">connecting…</span>
 </header>
 <main>

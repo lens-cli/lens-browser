@@ -1,4 +1,4 @@
-# Lens Browser — Context
+# Chromatin — Context
 
 An agent-first browser runtime in Rust:
 - `crates/lens-core` — profile/session stores, kernel locks, supervisor + daemon RPC, vault, mailbox verification, authorization/approvals, CDP client/launcher/page automation, router/registry, flows, plugins, adapters, GIF encoder, redaction.
@@ -7,13 +7,11 @@ An agent-first browser runtime in Rust:
 - `conformance/` — pinned CDP target-lifecycle vectors.
 - `benchmarks/` — Chromium baseline, lite G1 baseline, conformance baseline.
 - `docs/` — protocol subset, ADR (V8 embedding), threat model, proof pack.
-- `skills/lens-browser/SKILL.md` — agent harness skill bundle.
-- `legacy/` + `src/` + `test/` — M0 JavaScript reference/oracle, still run by `npm test`; Rust is authoritative.
+- `skills/chromatin/SKILL.md` — agent harness skill bundle.
 
 ## Testing
 
-- `cargo test --workspace` — unit/integration across macOS/Linux/Windows (GitHub Actions).
-- `npm test` — legacy JS oracle tests (95 passing as of last run).
+- `cargo test --workspace` — authoritative unit/integration suite across macOS/Linux/Windows (GitHub Actions).
 - Corpus parity/metrics: `cargo test -p lens-lite --test corpus` (set `LENS_BENCH_LITE_OUT` to regenerate `benchmarks/lite-baseline.json`).
 - CDP conformance: `cargo test -p lens-lite --test conformance` (set `LENS_CDP_BASELINE_OUT` to regenerate baseline).
 - Browser tests require Chromium (`CHROMIUM_PATH`/`CHROME_PATH` or installed Chrome); they skip when absent. CI runs on all three OS.

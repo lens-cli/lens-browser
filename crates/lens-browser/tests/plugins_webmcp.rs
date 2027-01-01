@@ -83,7 +83,7 @@ fn plugins_are_opt_in_permission_checked_and_contained() {
     let (code, ran) = run_cli(&root, &["plugin.run", "demo", "version", "--json"]);
     assert_eq!(code, 0, "plugin run failed: {ran}");
     assert_eq!(ran["exitCode"], 0);
-    assert!(ran["stdout"].as_str().unwrap().contains("lens-browser"), "plugin stdout: {ran}");
+    assert!(ran["stdout"].as_str().unwrap().contains("chromatin"), "plugin stdout: {ran}");
 
     let (code, denied) = run_cli(&root, &["plugin.run", "demo", "denied", "--json"]);
     assert_ne!(code, 0);

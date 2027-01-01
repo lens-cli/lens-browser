@@ -1,12 +1,12 @@
 ---
-name: lens-browser
-description: Drive the Lens Browser runtime (persistent agent profiles on Chromium, anonymous reads on the lite engine) from an agent harness.
+name: chromatin
+description: Drive the Chromatin runtime (persistent agent profiles on Chromium, anonymous reads on the lite engine) from an agent harness.
 version: 0.0.0
 ---
 
-# Lens Browser
+# Chromatin
 
-Lens Browser gives an agent a durable browser identity on Chromium plus a lightweight Rust lite engine for anonymous reads. Every command returns JSON on stdout with `ok: true` or `error: {code, message, details}`.
+Chromatin gives an agent a durable browser identity on Chromium plus a lightweight Rust lite engine for anonymous reads. Every command returns JSON on stdout with `ok: true` or `error: {code, message, details}`.
 
 ## Core loop
 

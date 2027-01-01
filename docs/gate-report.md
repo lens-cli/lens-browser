@@ -1,4 +1,4 @@
-# Lens Browser Gate Report
+# Chromatin Gate Report
 
 Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 
@@ -13,7 +13,7 @@ Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 
 | Milestone | Status | Notes |
 |---|---|---|
-| M0 | complete | contract/router/store/harness/baseline |
+| M0 | complete | contract/router/store/harness/baseline; M0 JS oracle retired |
 | M1 | complete | S018–S020, S032 isolation boundary; G1 pass |
 | M2 | complete for Chromium surface | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies |
 | M3 | partial | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within explicit scoped contracts (see ADRs 0001/0002); full Web API/CSS fidelity remains follow-on |
@@ -26,4 +26,4 @@ All implemented boundaries have passing tests mapped in `docs/threat-model.md` a
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, legacy JS oracle retirement, and pending Chromatin rename scope confirmation.
+See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, Chromatin rename pending scope confirmation.
