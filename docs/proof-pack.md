@@ -12,9 +12,9 @@ Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI r
 
 Per-crate Rust suites (counts from latest local run):
 - `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
-- `lens-browser` integration: 25 test binaries / 27 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
-- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `dom` 5, `http` 11, `isolation` 8 — 28 tests.
-- Total Rust tests: 100.
+- `lens-browser` integration: 26 test binaries / 28 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
+- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `dom` 5, `http` 11, `isolation` 8, `js` 6 — 34 tests.
+- Total Rust tests: 107.
 
 ## Gate G1 — lite corpus vs Chromium baseline
 
@@ -70,6 +70,15 @@ Reproduce: `cargo test --workspace` (browser tests require Chromium).
 - Dashboard: loopback-only, Host/Origin checks, CSRF header; lists profiles/sessions mode/engine/state; live frame endpoint reflects navigation; handoff visible and complete action resumes headless (`dashboard.rs`).
 - External/cloud adapters: external CDP smoke against lite, cloud adapter with vault credential and full trust command allowlist (createTarget/navigate), inline credential rejected, plaintext non-loopback rejected, private/metadata/unlisted rejected, read-only scope violation rejected, missing credential rejected, TLS-to-plaintext fails cleanly, credentials absent from config/list (`adapters.rs`).
 
+
+## S021–S023 — lite JS, layout/interaction, rendering
+
+Reproduce: `cargo test -p lens-lite --test js` and `cargo test -p lens-browser --test lite_engine_features` (also covered by the workspace suite in CI).
+
+- **S021 (V8 JS + SPA)**: `v8` (rusty_v8) behind an engine-owned runtime in each page worker. Canonical DOM is a Rust arena; V8 wrappers hold `(epoch, nodeId)` handles and mutate it through the native bridge. Tests cover DOM mutation from JS, `document.open/write/close` document replacement invalidating old handles (`stale_document`), document navigation dropping old JS context/globals, teardown (`ownership_lifetime_*`), corpus `js-xhr.html` + `spa.html` + `interaction.html` rendering expected tokens, `<script type="module">` (no import graph), XHR, timers, same-origin/cross-origin CORS + preflight + credentials + cookie behavior (`cors_cookie_origin_and_xhr_contract_on_fixtures`), runaway script timeout (`js_timeout`) killing only that worker with sibling alive, and V8 heap/OOM breach contained to the worker. Build constraints: classic/module-without-imports scripts; Web API contract documented in `docs/cdp-protocol.md`.
+- **S022 (layout + interaction)**: CSS parser/cascade + block/inline layout with visibility/hit-testing; stylesheet `display:none` elements are absent from the snapshot tree; `LP.click`/`LP.fill`/`LP.type` succeed on interaction fixtures through V8 events; unsupported CSS (`display:flex` etc.) returns `unsupported_capability` (exit 3) with no automatic migration, and a new Chromium task handles the same page (`lite_engine_features`).
+- **S023 (rendering spike + screenshots/PDF)**: ADR `docs/adr/0002-rendering.md` records architecture, supported CSS corpus (`corpus/render-basic.html`, `corpus/render-unsupported.html`), raster/text/PDF choices, estimates, and unsupported behavior. `Page.captureScreenshot`/`Page.printToPDF` produce PNG/PDF for the supported corpus (pixel checks for red/blue boxes, Helvetica text in PDF, valid trailers) and redact sensitive DOM/text (`sensitive nodes` blacked out, secrets absent from PDF stream). Unsupported CSS rendering returns `unsupported_capability`. Visual parity tracking lives in `benchmarks/visual-parity.json`.
+
 ## S028 security matrices
 
 See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, and test mapping. All named matrices except the lite untrusted-JS fixture (blocked on S021; worker boundary itself is tested) are covered by passing tests listed there.
@@ -83,10 +92,10 @@ See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, a
 
 | Story | Status | Owner | Rationale | Completion criterion |
 |---|---|---|---|---|
-| S021 JS execution (V8) + SPA support | not implemented | @Latch | Worker isolation (S032) shipped first; V8 embed ADR recorded (`docs/adr/0001-v8-embedding.md`); V8 build/embedding not yet landed | DOM ownership/lifetime tests; JS+XHR/SPA fixtures render expected text through lite; runaway script/OOM killed in worker without sibling impact; CORS/cookie fixtures |
-| S022 Layout and interaction (lite) | not implemented | @Latch | Depends on S021/DOM model | Computed styles, visibility, hit-test rects, ref click/type on interaction fixtures |
-| S023 Rendering architecture spike (lite screenshots/PDF) | not implemented | @Latch | Depends on layout | Architecture spike + supported CSS corpus; screenshots/PDF on lite |
-| S031 Engine depth (WebGL/media/fidelity/hardening) | not implemented | @Latch | Depends on S023 | WebGL/media fixtures pass on supported platforms; visual parity per corpus page; adversarial fixtures cannot escape worker |
+| S021 JS execution (V8) — scope limitations | implemented core; constrained scope | @Latch | Web API contract is intentionally scoped; ES module import graphs, canvas/WebGL, media, and full browser APIs are not implemented; V8 heap cap derived from worker heap budget | Add module import resolution and additional Web APIs as needed; keep DOM ownership/epoch tests and worker-boundary timeout/OOM tests passing |
+| S022 Layout/interaction — CSS subset | implemented core; subset | @Latch | Supported-CSS subset documented in `docs/adr/0002-rendering.md`; flex/grid/absolute/fixed/sticky/transform/float/table fail as `unsupported_capability` | Extend layout model and CSS corpus; keep unsupported-capability routing behavior |
+| S023 Rendering — fidelity subset | implemented core; subset | @Latch | Built-in bitmap font for PNG and Type1 Helvetica for PDF; no shaping/bidi/web fonts; supported corpus only | Add parley/tiny-skia shaping/raster path when fidelity requirements expand; track per-page visual parity |
+| S031 Engine depth (WebGL/media/fidelity/hardening) | partial | @Latch | Lite has no WebGL/media pipeline; Chromium is the eligible engine for those capabilities; worker isolation/hardening and runaway/OOM adversarial tests are in place; `benchmarks/visual-parity.json` tracks per-page support/parity | WebGL/media fixtures pass on supported platforms; pixel visual parity report per supported corpus page; adversarial suite extended to new native surfaces |
 | S028 threat model review | draft authored | @Latch/@Hawk | Requested independent review from @Hawk and confirmation from Isaac/Godel | Reviewed threat model linked from spec; adversarial results attached |
 | S030 proof pack completion | partial (M0–M2 recorded) | @Hawk/@Latch | Full proof pack waits on S021–S023/S031 + S028 review | All feature-level AC proofs captured; gate report signed |
 | Legacy JS oracle retirement | pending | @Latch | `src/`/`test/` still run in CI during Rust transition | Delete JS modules once Rust parity is confirmed for remaining core tests |

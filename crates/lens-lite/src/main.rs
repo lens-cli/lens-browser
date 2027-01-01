@@ -5,6 +5,8 @@ use std::net::TcpListener;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,6 +26,7 @@ const DEFAULT_MAX_QUEUE: usize = 16;
 const DEFAULT_AGGREGATE_RSS_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_AGGREGATE_CPU_MS: u64 = 60_000;
 const DEFAULT_WORKER_TIME_MS: u64 = 30_000;
+const DEFAULT_WORKER_SCRIPT_TIME_MS: u64 = 1_000;
 const DEFAULT_WORKER_RSS_BYTES: u64 = 128 * 1024 * 1024;
 const DEFAULT_WORKER_HEAP_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -98,9 +101,14 @@ fn manifest() -> Value {
             "upstreamRevision": UPSTREAM_REVISION,
         },
         "capabilities": [
-            { "name": "fetch", "operations": ["navigate", "request"], "scope": "static" },
+            { "name": "fetch", "operations": ["navigate", "request"], "scope": "http-https" },
             { "name": "dom", "operations": ["parse", "extract.text", "extract.links", "extract.forms", "a11y.tree"] },
             { "name": "cookies", "operations": ["read", "write"] },
+            { "name": "js", "operations": ["execute"], "scope": "classic-scripts-and-simple-modules", "constraints": { "modules": "no-import-graph", "webgl": "unsupported", "media": "unsupported" } },
+            { "name": "layout", "operations": ["compute", "hitTest", "visibility"], "scope": "supported-css-subset", "constraints": { "unsupported": ["display:flex", "display:grid", "position:absolute", "position:fixed", "position:sticky", "transform", "float"] } },
+            { "name": "input", "operations": ["click", "type", "fill"] },
+            { "name": "screenshots", "operations": ["capture"], "scope": "supported-css-subset" },
+            { "name": "pdf", "operations": ["render"], "scope": "supported-css-subset" },
         ],
         "limits": {
             "heapMiB": DEFAULT_WORKER_HEAP_BYTES / (1024 * 1024),
@@ -118,6 +126,7 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 struct WorkerConfig {
     allow_private_network: bool,
     time_ms: u64,
+    script_time_ms: u64,
     rss_bytes: u64,
     heap_bytes: u64,
 }
@@ -148,6 +157,8 @@ impl WorkerHandle {
             .arg(config.time_ms.to_string())
             .arg("--rss-bytes")
             .arg(config.rss_bytes.to_string())
+            .arg("--script-time-ms")
+            .arg(config.script_time_ms.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -271,6 +282,20 @@ impl WorkerHandle {
                             .and_then(Value::as_str)
                             .unwrap_or("worker_error")
                             .to_string();
+                        if code == -32002 {
+                            self.dead = Some(message.clone());
+                            let started = Instant::now();
+                            while started.elapsed() < Duration::from_millis(300) {
+                                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            if matches!(self.child.try_wait(), Ok(None)) {
+                                let _ = self.child.kill();
+                            }
+                            let _ = self.child.wait();
+                        }
                         return Err((code, message));
                     }
                     self.check_rss_after()?;
@@ -528,6 +553,7 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
                     let config = WorkerConfig {
                         allow_private_network: guard.config.allow_private_network,
                         time_ms: guard.config.time_ms,
+                        script_time_ms: guard.config.script_time_ms,
                         rss_bytes: guard.config.rss_bytes,
                         heap_bytes: guard.config.heap_bytes,
                     };
@@ -610,6 +636,61 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
                 Ok(json!({ "sessionId": format!("S_{target_id}") }))
             }
             "Page.enable" => Ok(json!({})),
+            "Page.captureScreenshot" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "Page.captureScreenshot requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                handle.call(json!({ "id": 1, "cmd": "screenshot" }))
+            }
+            "Page.printToPDF" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "Page.printToPDF requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                handle.call(json!({ "id": 1, "cmd": "pdf" }))
+            }
+            "LP.click" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.click requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
+                handle.call(json!({ "id": 1, "cmd": "click", "selector": selector }))
+            }
+            "LP.fill" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.fill requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
+                let value = params.get("value").and_then(Value::as_str).unwrap_or("");
+                handle.call(json!({ "id": 1, "cmd": "fill", "selector": selector, "value": value }))
+            }
+            "LP.type" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.type requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
+                let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+                handle.call(json!({ "id": 1, "cmd": "type", "selector": selector, "text": text }))
+            }
+            "LP.layout" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.layout requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                handle.call(json!({ "id": 1, "cmd": "layout" }))
+            }
+            "LP.getComputedStyle" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.getComputedStyle requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
+                handle.call(json!({ "id": 1, "cmd": "computedStyle", "selector": selector }))
+            }
             "Page.navigate" => {
                 let Some(session_id) = session else {
                     return Err((-32000, "Page.navigate requires a session".to_string()));
@@ -717,6 +798,7 @@ struct ServerOptions {
     aggregate_rss_bytes: u64,
     aggregate_cpu_ms: u64,
     worker_time_ms: u64,
+    worker_script_time_ms: u64,
     worker_rss_bytes: u64,
     worker_heap_bytes: u64,
 }
@@ -738,6 +820,7 @@ fn run_server(options: ServerOptions) -> std::io::Result<()> {
         config: WorkerConfig {
             allow_private_network: options.allow_private_network,
             time_ms: options.worker_time_ms,
+            script_time_ms: options.worker_script_time_ms,
             rss_bytes: options.worker_rss_bytes,
             heap_bytes: options.worker_heap_bytes,
         },
@@ -748,7 +831,7 @@ fn run_server(options: ServerOptions) -> std::io::Result<()> {
         let watchdog_shutdown = shutdown.clone();
         thread::spawn(move || {
             let mut line = String::new();
-            let mut reader = std::io::stdin();
+            let reader = std::io::stdin();
             loop {
                 line.clear();
                 match reader.read_line(&mut line) {
@@ -872,27 +955,385 @@ fn run_server(options: ServerOptions) -> std::io::Result<()> {
 }
 
 struct WorkerState {
-    url: String,
+    shared: Rc<RefCell<lens_lite::js::PageState>>,
+    js: Option<lens_lite::js::JsRuntime>,
+    script_time_ms: u64,
+    js_heap_bytes: u64,
     title: String,
-    html: String,
-    http: lens_lite::http::HttpClient,
 }
 
-fn run_worker(allow_private_network: bool, heap_bytes: u64, time_ms: u64, rss_bytes: u64) {
+type WorkerOutcome = Result<Value, (i64, String, bool)>;
+
+fn page_needs_js(doc: &lens_lite::dom_arena::DomDocument) -> bool {
+    let mut needed = false;
+    doc.walk_elements(doc.root, &mut |id| {
+        if needed {
+            return;
+        }
+        if doc.tag_name(id) == Some("script") {
+            needed = true;
+            return;
+        }
+        if let Some(node) = doc.node(id) {
+            if let lens_lite::dom_arena::NodeKind::Element { attrs, .. } = &node.kind {
+                if attrs.iter().any(|(name, value)| name.starts_with("on") && !value.trim().is_empty()) {
+                    needed = true;
+                }
+            }
+        }
+    });
+    needed
+}
+
+impl WorkerState {
+    fn new(allow_private_network: bool, heap_bytes: u64, script_time_ms: u64) -> Self {
+        let http = lens_lite::http::HttpClient::new(lens_lite::http::FetchConfig {
+            allow_private_network,
+            ..Default::default()
+        });
+        let dom = lens_lite::dom_arena::DomDocument::empty(1);
+        let shared = Rc::new(RefCell::new(lens_lite::js::PageState::new(
+            dom,
+            http,
+            "about:blank".to_string(),
+        )));
+        let js_heap_bytes = (heap_bytes / 2).clamp(8 * 1024 * 1024, 128 * 1024 * 1024);
+        Self {
+            shared,
+            js: None,
+            script_time_ms,
+            js_heap_bytes,
+            title: String::new(),
+        }
+    }
+
+    fn collect_scripts(&self) -> Vec<lens_lite::js::ScriptSource> {
+        let script_nodes = {
+            let state = self.shared.borrow();
+            let mut nodes = Vec::new();
+            state.dom.walk_elements(state.dom.root, &mut |id| {
+                if state.dom.tag_name(id) == Some("script") {
+                    nodes.push(id);
+                }
+            });
+            nodes
+        };
+        let mut sources = Vec::new();
+        for node in script_nodes {
+            let (kind, src, inline_code, base_url) = {
+                let state = self.shared.borrow();
+                (
+                    state.dom.attr(node, "type").unwrap_or("").to_ascii_lowercase(),
+                    state.dom.attr(node, "src").map(str::to_string),
+                    state.dom.text_content(node),
+                    state.url.clone(),
+                )
+            };
+            if !kind.is_empty()
+                && !kind.contains("javascript")
+                && !kind.contains("ecmascript")
+                && kind != "module"
+            {
+                continue;
+            }
+            if let Some(src) = src.filter(|value| !value.trim().is_empty()) {
+                let resolved = match url::Url::parse(&base_url).and_then(|base| base.join(src.trim())) {
+                    Ok(url) => url,
+                    Err(_) => {
+                        let mut state = self.shared.borrow_mut();
+                        state.log_console("error", "script: invalid src URL");
+                        continue;
+                    }
+                };
+                let same_origin = url::Url::parse(&base_url)
+                    .map(|base| base.origin() == resolved.origin())
+                    .unwrap_or(false);
+                let fetched = {
+                    let mut state = self.shared.borrow_mut();
+                    state.http.request(
+                        "GET",
+                        resolved.as_str(),
+                        &[],
+                        None,
+                        same_origin,
+                        same_origin,
+                    )
+                };
+                match fetched {
+                    Ok(response) => {
+                        sources.push(lens_lite::js::ScriptSource {
+                            code: response.text(),
+                            name: resolved.to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        let mut state = self.shared.borrow_mut();
+                        state.log_console("error", &format!("script {}: {}", resolved, err.message));
+                    }
+                }
+            } else {
+                sources.push(lens_lite::js::ScriptSource {
+                    code: inline_code,
+                    name: "inline-script".to_string(),
+                });
+            }
+        }
+        sources
+    }
+
+    fn load_document(&mut self, html: String, url: String) -> WorkerOutcome {
+        let epoch = self.shared.borrow().dom.epoch + 1;
+        {
+            let mut state = self.shared.borrow_mut();
+            state.dom = lens_lite::dom_arena::DomDocument::parse(&html, epoch);
+            state.url = url;
+        }
+        self.js = None;
+        let needs_js = {
+            let state = self.shared.borrow();
+            page_needs_js(&state.dom)
+        };
+        if needs_js {
+            let scripts = self.collect_scripts();
+            let mut runtime = match lens_lite::js::JsRuntime::new(
+                self.shared.clone(),
+                self.script_time_ms,
+                self.js_heap_bytes,
+            ) {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    return Err((-32002, format!("js_init_failed: {err}"), true));
+                }
+            };
+            if let Err(err) = runtime.load_document_scripts(&scripts) {
+                if err.starts_with("js_timeout") {
+                    return Err((-32002, err, true));
+                }
+                return Err((-32002, format!("js_error: {err}"), true));
+            }
+            if let Err(err) = runtime.run_event_loop(800, 500) {
+                if err.starts_with("js_timeout") {
+                    return Err((-32002, err, true));
+                }
+                return Err((-32002, format!("js_error: {err}"), true));
+            }
+            self.js = Some(runtime);
+        }
+        let (final_url, title) = {
+            let state = self.shared.borrow();
+            let title = lens_lite::dom::extract_title_doc(&state.dom);
+            (state.url.clone(), if title.is_empty() { "LensLite".to_string() } else { title })
+        };
+        self.title = title.clone();
+        Ok(json!({ "url": final_url, "title": title }))
+    }
+
+    fn ensure_js(&mut self) -> Result<(), (i64, String, bool)> {
+        if self.js.is_none() {
+            match lens_lite::js::JsRuntime::new(self.shared.clone(), self.script_time_ms, self.js_heap_bytes) {
+                Ok(runtime) => self.js = Some(runtime),
+                Err(err) => return Err((-32002, format!("js_init_failed: {err}"), true)),
+            }
+        }
+        Ok(())
+    }
+
+    fn evaluate(&mut self, expression: &str) -> WorkerOutcome {
+        self.ensure_js()?;
+        let Some(runtime) = self.js.as_mut() else {
+            return Err((-32002, "js_init_failed: runtime unavailable".to_string(), true));
+        };
+        match runtime.evaluate_awaitable(expression) {
+            Ok(value) => Ok(value),
+            Err(err) if err.starts_with("js_timeout") => Err((-32002, err, true)),
+            Err(err) => Err((-32000, format!("JS error: {err}"), false)),
+        }
+    }
+
+    fn dispatch_js_event(&mut self, node: usize, event_type: &str) -> Result<(), (i64, String, bool)> {
+        if let Some(runtime) = self.js.as_mut() {
+            if let Err(err) = runtime.dispatch_event(node, event_type) {
+                if err.starts_with("js_timeout") {
+                    return Err((-32002, err, true));
+                }
+                return Err((-32000, format!("JS error: {err}"), false));
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_node(&self, selector: &str) -> Result<usize, (i64, String, bool)> {
+        let state = self.shared.borrow();
+        state
+            .dom
+            .query_selector(state.dom.root, selector)
+            .ok_or_else(|| (-32000, format!("element_not_found: no element matches selector {selector}"), false))
+    }
+
+    fn validate_interactive(&self, node: usize) -> Result<(), (i64, String, bool)> {
+        let state = self.shared.borrow();
+        let styles = lens_lite::layout::compute_styles(&state.dom);
+        let (code, message) = lens_lite::layout::check_visibility(&state.dom, node, &styles);
+        if code != "ok" {
+            return Err((-32000, format!("{code}: {message}"), false));
+        }
+        Ok(())
+    }
+
+    fn click(&mut self, selector: &str) -> WorkerOutcome {
+        let node = self.resolve_node(selector)?;
+        self.validate_interactive(node)?;
+        let (tag, kind, layout_unsupported) = {
+            let state = self.shared.borrow();
+            let layout = match lens_lite::layout::compute_layout(&state.dom, 800.0) {
+                Ok(layout) => layout,
+                Err(err) => return Err((-32000, format!("{}: {}", err.code, err.message), false)),
+            };
+            let Some(item) = layout.box_for(node) else {
+                return Err((-32000, "element_offscreen: element has no layout box".to_string(), false));
+            };
+            let x = item.x + item.width / 2.0;
+            let y = item.y + item.height / 2.0;
+            if x < 0.0 || y < 0.0 || x > layout.viewport_width || y > layout.viewport_height {
+                return Err((-32000, "element_offscreen: element center is outside the viewport".to_string(), false));
+            }
+            if let Some(hit) = layout.hit_test(x, y) {
+                let hit_is_self_or_descendant = {
+                    let mut current = Some(hit);
+                    let mut found = false;
+                    while let Some(id) = current {
+                        if id == node {
+                            found = true;
+                            break;
+                        }
+                        current = state.dom.node(id).and_then(|item| item.parent);
+                    }
+                    found
+                };
+                if !hit_is_self_or_descendant {
+                    return Err((
+                        -32000,
+                        "element_covered: element is covered by another element at its click point".to_string(),
+                        false,
+                    ));
+                }
+            }
+            let tag = state.dom.tag_name(node).unwrap_or("").to_string();
+            let kind = state
+                .dom
+                .attr(node, "type")
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (tag, kind, false)
+        };
+        let _ = layout_unsupported;
+        if tag == "input" && (kind == "checkbox" || kind == "radio") {
+            let mut state = self.shared.borrow_mut();
+            let checked = state.dom.has_attr(node, "checked");
+            if checked {
+                let _ = state.dom.remove_attr(node, "checked");
+            } else {
+                let _ = state.dom.set_attr(node, "checked", "");
+            }
+        }
+        self.dispatch_js_event(node, "click")?;
+        Ok(json!({ "clicked": true, "nodeId": node as u64, "tag": tag }))
+    }
+
+    fn fill_or_type(&mut self, selector: &str, text: &str, append: bool) -> WorkerOutcome {
+        let node = self.resolve_node(selector)?;
+        self.validate_interactive(node)?;
+        let (tag, new_value) = {
+            let mut state = self.shared.borrow_mut();
+            let tag = state.dom.tag_name(node).unwrap_or("").to_string();
+            let editable = matches!(tag.as_str(), "input" | "textarea")
+                || state
+                    .dom
+                    .attr(node, "contenteditable")
+                    .map(|value| value != "false")
+                    .unwrap_or(false);
+            if !editable {
+                return Err((
+                    -32000,
+                    format!("not_editable: element <{tag}> does not accept text input"),
+                    false,
+                ));
+            }
+            if tag == "input" {
+                let kind = state.dom.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+                if matches!(kind.as_str(), "checkbox" | "radio" | "file" | "hidden" | "submit" | "button") {
+                    return Err((-32000, format!("not_editable: input type {kind} does not accept text"), false));
+                }
+            }
+            let current = state.dom.attr(node, "value").unwrap_or("").to_string();
+            let new_value = if append { format!("{current}{text}") } else { text.to_string() };
+            if matches!(tag.as_str(), "input" | "textarea") {
+                let _ = state.dom.set_attr(node, "value", &new_value);
+            } else {
+                let _ = state.dom.set_text_content(node, &new_value);
+            }
+            (tag, new_value)
+        };
+        let _ = tag;
+        self.dispatch_js_event(node, "input")?;
+        self.dispatch_js_event(node, "change")?;
+        Ok(json!({ "filled": true, "value": new_value, "nodeId": node as u64 }))
+    }
+
+    fn layout_json(&self) -> WorkerOutcome {
+        let state = self.shared.borrow();
+        let layout = match lens_lite::layout::compute_layout(&state.dom, 800.0) {
+            Ok(layout) => layout,
+            Err(err) => return Err((-32000, format!("{}: {}", err.code, err.message), false)),
+        };
+        let items: Vec<Value> = layout
+            .items
+            .iter()
+            .map(|item| {
+                json!({
+                    "node": item.node as u64,
+                    "parent": item.parent_node.map(|id| id as u64),
+                    "tag": item.tag,
+                    "text": item.text,
+                    "x": item.x,
+                    "y": item.y,
+                    "width": item.width,
+                    "height": item.height,
+                    "visible": item.visible,
+                })
+            })
+            .collect();
+        Ok(json!({ "viewportWidth": layout.viewport_width, "viewportHeight": layout.viewport_height, "items": items }))
+    }
+
+    fn screenshot_base64(&self) -> WorkerOutcome {
+        let state = self.shared.borrow();
+        let (png, redacted) = match lens_lite::render::render_png(&state.dom, 800.0) {
+            Ok(result) => result,
+            Err(err) => return Err((-32000, format!("{}: {}", err.code, err.message), false)),
+        };
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+        Ok(json!({ "data": encoded, "bytes": png.len(), "mime": "image/png", "redacted": redacted }))
+    }
+
+    fn pdf_base64(&self) -> WorkerOutcome {
+        let state = self.shared.borrow();
+        let (pdf, redacted) = match lens_lite::render::render_pdf(&state.dom, 800.0) {
+            Ok(result) => result,
+            Err(err) => return Err((-32000, format!("{}: {}", err.code, err.message), false)),
+        };
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pdf);
+        Ok(json!({ "data": encoded, "bytes": pdf.len(), "mime": "application/pdf", "redacted": redacted }))
+    }
+}
+
+fn run_worker(allow_private_network: bool, heap_bytes: u64, time_ms: u64, rss_bytes: u64, script_time_ms: u64) {
     HEAP_LIMIT.store(heap_bytes as usize, Ordering::SeqCst);
     if let Err(message) = lens_lite::sandbox::apply_worker_sandbox(heap_bytes, time_ms, rss_bytes) {
         eprintln!("worker sandbox failed: {message}");
         std::process::exit(4);
     }
-    let mut state = WorkerState {
-        url: "about:blank".to_string(),
-        title: String::new(),
-        html: String::new(),
-        http: lens_lite::http::HttpClient::new(lens_lite::http::FetchConfig {
-            allow_private_network,
-            ..Default::default()
-        }),
-    };
+    let mut state = WorkerState::new(allow_private_network, heap_bytes, script_time_ms);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -910,65 +1351,95 @@ fn run_worker(allow_private_network: bool, heap_bytes: u64, time_ms: u64, rss_by
         };
         let id = message.get("id").cloned().unwrap_or(json!(0));
         let cmd = message.get("cmd").and_then(Value::as_str).unwrap_or("");
-        let response = match cmd {
+        let mut stop_after = false;
+        let outcome: WorkerOutcome = match cmd {
             "close" => {
-                let _ = writeln!(stdout, "{}", json!({ "id": id, "ok": true, "result": {} }));
-                let _ = stdout.flush();
-                break;
+                stop_after = true;
+                Ok(json!({}))
             }
             "reset" => {
-                state.url = "about:blank".to_string();
-                state.title = String::new();
-                state.html.clear();
-                json!({ "id": id, "ok": true, "result": {} })
+                let epoch = state.shared.borrow().dom.epoch + 1;
+                {
+                    let mut shared = state.shared.borrow_mut();
+                    shared.dom = lens_lite::dom_arena::DomDocument::empty(epoch);
+                    shared.url = "about:blank".to_string();
+                }
+                state.js = None;
+                state.title.clear();
+                Ok(json!({}))
             }
             "navigate" => {
-                let url = message.get("url").and_then(Value::as_str).unwrap_or("about:blank");
-                match state.http.fetch(url) {
+                let url = message.get("url").and_then(Value::as_str).unwrap_or("about:blank").to_string();
+                let fetched = {
+                    let mut shared = state.shared.borrow_mut();
+                    shared.http.fetch(&url)
+                };
+                match fetched {
                     Ok(response) => {
                         let html = response.text();
-                        let mut title = lens_lite::dom::extract_title(&html);
-                        if title.is_empty() {
-                            title = "LensLite".to_string();
-                        }
                         let final_url = response.url.clone();
-                        state.url = final_url.clone();
-                        state.title = title.clone();
-                        state.html = html;
-                        json!({ "id": id, "ok": true, "result": { "url": final_url, "title": title } })
+                        state.load_document(html, final_url)
                     }
-                    Err(err) => {
-                        json!({ "id": id, "ok": false, "code": -32000, "message": format!("{}: {}", err.code, err.message) })
-                    }
+                    Err(err) => Err((-32000, format!("{}: {}", err.code, err.message), false)),
                 }
             }
-            "text" => json!({ "id": id, "ok": true, "result": lens_lite::dom::extract_text(&state.html) }),
-            "markdown" => json!({ "id": id, "ok": true, "result": lens_lite::dom::extract_markdown(&state.html) }),
-            "links" => json!({ "id": id, "ok": true, "result": lens_lite::dom::extract_links(&state.html) }),
-            "forms" => json!({ "id": id, "ok": true, "result": lens_lite::dom::extract_forms(&state.html) }),
-            "snapshot" => json!({ "id": id, "ok": true, "result": lens_lite::dom::accessibility_snapshot(&state.html) }),
+            "text" => Ok(json!(lens_lite::dom::extract_text_doc(&state.shared.borrow().dom))),
+            "markdown" => Ok(json!(lens_lite::dom::extract_markdown_doc(&state.shared.borrow().dom))),
+            "links" => Ok(json!(lens_lite::dom::extract_links_doc(&state.shared.borrow().dom))),
+            "forms" => Ok(json!(lens_lite::dom::extract_forms_doc(&state.shared.borrow().dom))),
+            "snapshot" => Ok(lens_lite::dom::accessibility_snapshot_doc(&state.shared.borrow().dom)),
             "evaluate" => {
-                let expression = message.get("expression").and_then(Value::as_str).unwrap_or("").trim();
-                let result = match expression {
-                    "document.title" => json!({ "type": "string", "value": state.title }),
-                    "location.href" | "document.location.href" | "document.URL" => {
-                        json!({ "type": "string", "value": state.url })
-                    }
-                    "document.readyState" => json!({ "type": "string", "value": "complete" }),
-                    "window.scrollY" => json!({ "type": "number", "value": 0 }),
-                    other if other.contains("document.body") && other.contains("innerText") => {
-                        json!({ "type": "string", "value": lens_lite::dom::extract_text(&state.html) })
-                    }
-                    other if other.contains("innerText") => {
-                        json!({ "type": "string", "value": lens_lite::dom::extract_text(&state.html) })
-                    }
-                    _ => json!({ "type": "undefined" }),
-                };
-                json!({ "id": id, "ok": true, "result": result })
+                let expression = message.get("expression").and_then(Value::as_str).unwrap_or("");
+                state.evaluate(expression)
             }
-            other => json!({ "id": id, "ok": false, "code": -32601, "message": format!("Unknown worker command: {other}") }),
+            "click" => {
+                let selector = message.get("selector").and_then(Value::as_str).unwrap_or("");
+                state.click(selector)
+            }
+            "fill" => {
+                let selector = message.get("selector").and_then(Value::as_str).unwrap_or("");
+                let value = message.get("value").and_then(Value::as_str).unwrap_or("");
+                state.fill_or_type(selector, value, false)
+            }
+            "type" => {
+                let selector = message.get("selector").and_then(Value::as_str).unwrap_or("");
+                let text = message.get("text").and_then(Value::as_str).unwrap_or("");
+                state.fill_or_type(selector, text, true)
+            }
+            "layout" => state.layout_json(),
+            "screenshot" => state.screenshot_base64(),
+            "pdf" => state.pdf_base64(),
+            "computedStyle" => {
+                let selector = message.get("selector").and_then(Value::as_str).unwrap_or("");
+                let node = match state.resolve_node(selector) {
+                    Ok(node) => node,
+                    Err(err) => {
+                        let response = json!({ "id": id, "ok": false, "code": err.0, "message": err.1 });
+                        let _ = writeln!(stdout, "{response}");
+                        let _ = stdout.flush();
+                        continue;
+                    }
+                };
+                let style = state.shared.borrow().dom.node(node).map(|_| {
+                    lens_lite::cmd_computed_style(&state.shared.borrow().dom, node)
+                });
+                Ok(style.unwrap_or(Value::Null))
+            }
+            other => Err((-32601, format!("Unknown worker command: {other}"), false)),
+        };
+        let response = match outcome {
+            Ok(result) => json!({ "id": id, "ok": true, "result": result }),
+            Err((code, msg, fatal)) => {
+                if fatal {
+                    stop_after = true;
+                }
+                json!({ "id": id, "ok": false, "code": code, "message": msg })
+            }
         };
         if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
+            break;
+        }
+        if stop_after {
             break;
         }
     }
@@ -1035,7 +1506,8 @@ fn main() {
             let heap_bytes = parse_u64_arg(&args, "--heap-bytes", DEFAULT_WORKER_HEAP_BYTES);
             let time_ms = parse_u64_arg(&args, "--time-ms", DEFAULT_WORKER_TIME_MS);
             let rss_bytes = parse_u64_arg(&args, "--rss-bytes", DEFAULT_WORKER_RSS_BYTES);
-            run_worker(allow_private, heap_bytes, time_ms, rss_bytes);
+            let script_time_ms = parse_u64_arg(&args, "--script-time-ms", DEFAULT_WORKER_SCRIPT_TIME_MS);
+            run_worker(allow_private, heap_bytes, time_ms, rss_bytes, script_time_ms);
         }
         Some("serve") => {
             let options = ServerOptions {
@@ -1052,6 +1524,7 @@ fn main() {
                 aggregate_rss_bytes: parse_u64_arg(&args, "--aggregate-rss-bytes", DEFAULT_AGGREGATE_RSS_BYTES),
                 aggregate_cpu_ms: parse_u64_arg(&args, "--aggregate-cpu-ms", DEFAULT_AGGREGATE_CPU_MS),
                 worker_time_ms: parse_u64_arg(&args, "--worker-time-ms", DEFAULT_WORKER_TIME_MS),
+                worker_script_time_ms: parse_u64_arg(&args, "--worker-script-time-ms", DEFAULT_WORKER_SCRIPT_TIME_MS),
                 worker_rss_bytes: parse_u64_arg(&args, "--worker-rss-bytes", DEFAULT_WORKER_RSS_BYTES),
                 worker_heap_bytes: parse_u64_arg(&args, "--worker-heap-bytes", DEFAULT_WORKER_HEAP_BYTES),
             };

@@ -146,6 +146,14 @@ impl CookieJar {
         }
     }
 
+    pub fn document_cookie(&self, url: &Url) -> String {
+        self.header_for(url).unwrap_or_default()
+    }
+
+    pub fn set_document_cookie(&mut self, url: &Url, value: &str) {
+        self.store_from(url, &[value.to_string()]);
+    }
+
     pub fn all(&self) -> Vec<Value> {
         self.cookies
             .iter()
@@ -284,6 +292,7 @@ pub struct FetchResponse {
     pub status: u16,
     pub url: String,
     pub headers: HashMap<String, String>,
+    pub set_cookies: Vec<String>,
     pub body: Vec<u8>,
     pub redirects: Vec<String>,
 }
@@ -327,18 +336,51 @@ impl HttpClient {
     }
 
     pub fn fetch(&mut self, input: &str) -> Result<FetchResponse, FetchError> {
+        self.request("GET", input, &[], None, true, true)
+    }
+
+    pub fn request(
+        &mut self,
+        method: &str,
+        input: &str,
+        extra_headers: &[(String, String)],
+        body: Option<&[u8]>,
+        send_cookies: bool,
+        store_cookies: bool,
+    ) -> Result<FetchResponse, FetchError> {
         let mut current = Url::parse(input)
             .map_err(|err| FetchError::new("invalid_url", format!("Invalid URL: {err}")))?;
         let agent = self.build_agent()?;
         let mut redirects = Vec::new();
+        let mut current_method = method.to_ascii_uppercase();
+        let mut current_body = body.map(|value| value.to_vec());
         for _ in 0..=self.config.max_redirects {
             validate_url(&current, &self.config)?;
-            let mut request = agent.get(current.as_str()).set("User-Agent", "LensLite/0.0.0");
-            if let Some(cookie) = self.cookies.header_for(&current) {
-                request = request.set("Cookie", &cookie);
+            let mut request = agent.request(&current_method, current.as_str());
+            let mut has_user_agent = false;
+            for (name, value) in extra_headers {
+                if name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("content-length") {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("user-agent") {
+                    has_user_agent = true;
+                }
+                request = request.set(name, value);
+            }
+            if !has_user_agent {
+                request = request.set("User-Agent", "LensLite/0.0.0");
+            }
+            if send_cookies {
+                if let Some(cookie) = self.cookies.header_for(&current) {
+                    request = request.set("Cookie", &cookie);
+                }
             }
             let request_started = Instant::now();
-            let response = match request.call() {
+            let response = match &current_body {
+                Some(bytes) if current_method != "GET" && current_method != "HEAD" => request.send_bytes(bytes),
+                _ => request.call(),
+            };
+            let response = match response {
                 Ok(response) => response,
                 Err(ureq::Error::Status(_, response)) => response,
                 Err(ureq::Error::Transport(transport)) => {
@@ -366,7 +408,9 @@ impl HttpClient {
                 .filter_map(|name| response.header(&name).map(|value| (name.to_lowercase(), value.to_string())))
                 .collect();
             let set_cookies: Vec<String> = response.all("set-cookie").into_iter().map(str::to_string).collect();
-            self.cookies.store_from(&current, &set_cookies);
+            if store_cookies {
+                self.cookies.store_from(&current, &set_cookies);
+            }
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 let Some(location) = headers.get("location") else {
                     return Err(FetchError::new("bad_redirect", "Redirect response without Location."));
@@ -377,6 +421,10 @@ impl HttpClient {
                 redirects.push(next.to_string());
                 if redirects.len() > self.config.max_redirects {
                     return Err(FetchError::new("too_many_redirects", "Redirect limit exceeded."));
+                }
+                if status == 303 || ((status == 301 || status == 302) && current_method == "POST") {
+                    current_method = "GET".to_string();
+                    current_body = None;
                 }
                 current = next;
                 continue;
@@ -418,6 +466,7 @@ impl HttpClient {
                 status,
                 url: current.to_string(),
                 headers,
+                set_cookies,
                 body,
                 redirects,
             });

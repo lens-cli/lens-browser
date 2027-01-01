@@ -1,6 +1,6 @@
 # ADR 0001: V8 embedding approach for the lite engine
 
-- Status: Accepted (revisit at S021 implementation start)
+- Status: Accepted; implemented in S021 with the `v8` crate (rusty_v8)
 - Date: 2027-01-01
 
 ## Context

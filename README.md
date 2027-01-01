@@ -3,7 +3,7 @@
 An agent-first browser: durable per-agent identities on real Chromium plus an in-repo lightweight Rust headless engine for anonymous work, behind one engine contract.
 
 - **Chromium engine** — persistent profiles (`--profile`), headed/headless operation, human handoff, full automation surface.
-- **Lite engine (`lens-lite`)** — in-repo Rust engine for cheap anonymous page reads. Each page runs in its own worker process with platform sandboxing, heap/time/RSS caps, SSRF-guarded HTTP, cookie jar, HTML extraction, and accessibility snapshots.
+- **Lite engine (`lens-lite`)** — in-repo Rust engine for cheap anonymous page reads. Each page runs in its own worker process with platform sandboxing, heap/time/RSS caps, SSRF-guarded HTTP, cookie jar, HTML extraction, accessibility snapshots, V8 JavaScript execution (DOM, events, timers, fetch/XHR with CORS/cookies), supported-CSS layout/click/type, and PNG/PDF rendering with sensitive-content redaction. See `docs/adr/0002-rendering.md` and `docs/cdp-protocol.md` for the exact supported contract.
 - **Runtime** — a singleton local daemon owning profiles, sessions, supervisors, locks, engine handshakes, and the command surface. Every CLI and MCP command shares this implementation.
 
 The full feature spec lives in the squad workspace (`.claude/work/features/full-lens-browser/spec/SPEC.md`). Architecture notes are in `CONTEXT.md`, the security boundary in `docs/threat-model.md`, and captured proof results in `docs/proof-pack.md`.
@@ -109,6 +109,10 @@ Screenshot, PDF, network, console, trace, profiler, a11y, React, WebMCP, flow/ba
 - `batch.text <url>... [--fail-fast]`
 
 Flow replay uses the same daemon command path; default stops on first failure, `--continue` runs remaining steps. `batch.text` runs each URL in an isolated lite worker and reports per-item success/failure; default continues, `--fail-fast` stops on first failure, URLs are redacted in results.
+
+**Lite engine capabilities**
+- `page.open`/`page.text`/`page.inspect`/`page.find`/`page.get`/`page.eval` on a lite session run V8 scripts, timers, fetch/XHR and CSS-aware extraction; `page.click`, `page.fill`, `page.type` use lite layout/hit-testing and dispatch DOM events; `page.screenshot` and `page.pdf` render the supported-CSS subset and redact sensitive fields. Unsupported CSS/WebGL/media return `unsupported_capability` (exit 3) so callers can start a new Chromium task; pages stay pinned to their engine.
+- Lite manifest advertises `js.execute`, `layout.compute/hitTest/visibility`, `input.click/type/fill`, `screenshots.capture`, `pdf.render` with explicit constraints (`modules: no-import-graph`, `webgl/media: unsupported`, supported CSS list).
 
 **MCP, skills, WebMCP, plugins**
 - `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `lens://skills/lens-browser` resource.

@@ -56,7 +56,6 @@ fn apply_seccomp_filter() -> Result<(), String> {
         libc::SYS_execveat,
         libc::SYS_fork,
         libc::SYS_vfork,
-        libc::SYS_clone,
         libc::SYS_ptrace,
         libc::SYS_mount,
         libc::SYS_umount2,

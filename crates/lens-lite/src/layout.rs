@@ -1,0 +1,397 @@
+use std::collections::HashMap;
+
+use crate::css::{ComputedStyle, StyleSheet};
+use crate::dom_arena::{DomDocument, NodeKind};
+
+#[derive(Clone, Debug)]
+pub struct LayoutItem {
+    pub node: usize,
+    pub parent_node: Option<usize>,
+    pub tag: String,
+    pub text: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub style: ComputedStyle,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LayoutResult {
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub items: Vec<LayoutItem>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LayoutFailure {
+    pub code: String,
+    pub message: String,
+}
+
+impl LayoutFailure {
+    fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            code: "unsupported_capability".to_string(),
+            message: message.into(),
+        }
+    }
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            code: "layout_error".to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+fn text_width(text: &str, font_size: f64) -> f64 {
+    text.chars().count() as f64 * font_size * 0.52
+}
+
+fn default_control_size(doc: &DomDocument, node: usize, tag: &str, font_size: f64) -> (f64, f64) {
+    match tag {
+        "input" => {
+            let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+            if matches!(kind.as_str(), "checkbox" | "radio") {
+                (16.0, 16.0)
+            } else {
+                (177.0, 24.0)
+            }
+        }
+        "textarea" => (200.0, 60.0),
+        "select" => (120.0, 24.0),
+        "button" => (doc.text_content(node).chars().count() as f64 * font_size * 0.55 + 20.0, 26.0),
+        "img" => {
+            let width = doc.attr(node, "width").and_then(|value| value.parse().ok()).unwrap_or(100.0);
+            let height = doc.attr(node, "height").and_then(|value| value.parse().ok()).unwrap_or(100.0);
+            (width, height)
+        }
+        _ => (0.0, font_size * 1.3),
+    }
+}
+
+fn check_unsupported(styles: &HashMap<usize, ComputedStyle>, node: usize) -> Result<(), LayoutFailure> {
+    if let Some(style) = styles.get(&node) {
+        if let Some(reason) = &style.unsupported {
+            return Err(LayoutFailure::unsupported(reason.clone()));
+        }
+    }
+    Ok(())
+}
+
+struct Placer<'a> {
+    doc: &'a DomDocument,
+    styles: &'a HashMap<usize, ComputedStyle>,
+    items: Vec<LayoutItem>,
+    boxes: HashMap<usize, (f64, f64, f64, f64, bool)>,
+}
+
+impl<'a> Placer<'a> {
+    fn style(&self, node: usize) -> &ComputedStyle {
+        self.styles.get(&node).unwrap_or_else(|| unreachable!("style missing"))
+    }
+
+    fn record_box(&mut self, node: usize, x: f64, y: f64, width: f64, height: f64, visible: bool) {
+        let style = self.style(node).clone();
+        let tag = self.doc.tag_name(node).unwrap_or("").to_string();
+        self.boxes.insert(node, (x, y, width, height, visible));
+        self.items.push(LayoutItem {
+            node,
+            parent_node: None,
+            tag,
+            text: None,
+            x,
+            y,
+            width,
+            height,
+            style,
+            visible,
+        });
+    }
+
+    fn record_text(&mut self, node: usize, parent: usize, text: &str, x: f64, y: f64, width: f64, height: f64, parent_visible: bool) {
+        let style = self.style(parent).clone();
+        let tag = self.doc.tag_name(parent).unwrap_or("").to_string();
+        self.items.push(LayoutItem {
+            node,
+            parent_node: Some(parent),
+            tag,
+            text: Some(text.to_string()),
+            x,
+            y,
+            width,
+            height,
+            style: ComputedStyle {
+                background_color: "transparent".to_string(),
+                ..style
+            },
+            visible: parent_visible,
+        });
+    }
+
+    fn layout_element(
+        &mut self,
+        node: usize,
+        available_width: f64,
+        cursor: &mut (f64, f64),
+        line: &mut (f64, f64),
+        parent_x: f64,
+        parent_visible: bool,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        check_unsupported(self.styles, node)?;
+        let style = self.style(node).clone();
+        if style.display == "none" {
+            return Ok(0.0);
+        }
+        let visible = parent_visible && style.visibility != "hidden" && style.visibility != "collapse";
+        let tag = self.doc.tag_name(node).unwrap_or("").to_string();
+        if style.display == "block" {
+            if line.1 > 0.0 {
+                cursor.1 += line.1.max(style.font_size * 1.2);
+                cursor.0 = parent_x;
+                *line = (0.0, 0.0);
+            }
+            let x = parent_x + style.margin_left;
+            let y = cursor.1 + style.margin_top;
+            let border = style.border_width;
+            let width = style
+                .width
+                .unwrap_or_else(|| (available_width - style.margin_left - style.margin_right).max(0.0))
+                .max(0.0);
+            let inner_x = x + border + style.padding_left;
+            let inner_y = y + border + style.padding_top;
+            let inner_width = (width - 2.0 * border - style.padding_left - style.padding_right).max(0.0);
+            self.record_box(node, x, y, width, style.height.unwrap_or(0.0), visible);
+            let mut content_cursor = (inner_x, inner_y);
+            let mut content_line = (0.0, 0.0);
+            let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
+            for child in children {
+                self.layout_child(child, inner_width, &mut content_cursor, &mut content_line, inner_x, visible, viewport_width)?;
+            }
+            let content_height = content_cursor.1 + content_line.1 - inner_y;
+            let auto_height = content_height + style.padding_top + style.padding_bottom + 2.0 * border;
+            let height = style.height.unwrap_or(auto_height).max(0.0);
+            if let Some(entry) = self.boxes.get_mut(&node) {
+                entry.3 = height;
+            }
+            for item in self.items.iter_mut().rev() {
+                if item.node == node && item.text.is_none() {
+                    item.height = height;
+                    break;
+                }
+            }
+            cursor.0 = parent_x;
+            cursor.1 = y + height + style.margin_bottom;
+            *line = (0.0, 0.0);
+            return Ok(width);
+        }
+        // Inline / inline-block element.
+        let (mut width, mut height) = default_control_size(self.doc, node, &tag, style.font_size);
+        if let Some(explicit) = style.width {
+            width = explicit;
+        }
+        if let Some(explicit) = style.height {
+            height = explicit;
+        }
+        let text_content = self.doc.text_content(node);
+        if width == 0.0 && !text_content.trim().is_empty() {
+            width = text_width(text_content.trim(), style.font_size) + style.padding_left + style.padding_right + 2.0 * style.border_width;
+        }
+        if height == 0.0 {
+            height = style.font_size * 1.3 + style.padding_top + style.padding_bottom + 2.0 * style.border_width;
+        }
+        if tag == "button" || tag == "input" || tag == "select" || tag == "textarea" {
+            width = width.max(16.0);
+            height = height.max(16.0);
+        }
+        if style.display == "inline" && style.background_color != "transparent" {
+            // Keep inline styling box for rendering.
+        }
+        if cursor.0 > parent_x && cursor.0 + width > parent_x + available_width {
+            cursor.1 += line.1.max(style.font_size * 1.2);
+            cursor.0 = parent_x;
+            *line = (0.0, 0.0);
+        }
+        let x = cursor.0 + style.margin_left;
+        let y = cursor.1 + style.margin_top;
+        self.record_box(node, x, y, width, height, visible);
+        if style.display == "inline-block" || matches!(tag.as_str(), "button" | "input" | "textarea" | "select") {
+            let inner_x = x + style.border_width + style.padding_left;
+            let inner_y = y + style.border_width + style.padding_top;
+            let inner_width = (width - 2.0 * style.border_width - style.padding_left - style.padding_right).max(0.0);
+            let mut inner_cursor = (inner_x, inner_y);
+            let mut inner_line = (0.0, 0.0);
+            let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
+            for child in children {
+                self.layout_child(child, inner_width, &mut inner_cursor, &mut inner_line, inner_x, visible, viewport_width)?;
+            }
+        } else {
+            let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
+            for child in children {
+                self.layout_child(child, available_width - (cursor.0 - parent_x), cursor, line, parent_x, visible, viewport_width)?;
+            }
+        }
+        cursor.0 = x + width + style.margin_right;
+        line.1 = line.1.max(height + style.margin_top + style.margin_bottom);
+        line.0 = line.0.max(cursor.0 - parent_x);
+        Ok(width)
+    }
+
+    fn layout_child(
+        &mut self,
+        node: usize,
+        available_width: f64,
+        cursor: &mut (f64, f64),
+        line: &mut (f64, f64),
+        parent_x: f64,
+        parent_visible: bool,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        let Some(current) = self.doc.node(node) else { return Ok(0.0) };
+        if let NodeKind::Text(text) = &current.kind {
+            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if normalized.is_empty() {
+                return Ok(0.0);
+            }
+            let parent_style = self
+                .styles
+                .get(&current.parent.unwrap_or(self.doc.root))
+                .cloned()
+                .unwrap_or_default();
+            let font_size = if parent_style.font_size <= 0.0 { 16.0 } else { parent_style.font_size };
+            let words: Vec<&str> = normalized.split(' ').collect();
+            let mut placed: Vec<String> = Vec::new();
+            let mut current_line = String::new();
+            for word in words {
+                let candidate = if current_line.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{current_line} {word}")
+                };
+                let width = text_width(&candidate, font_size);
+                if !current_line.is_empty() && cursor.0 + width > parent_x + available_width {
+                    placed.push(std::mem::take(&mut current_line));
+                }
+                current_line = candidate;
+            }
+            if !current_line.is_empty() {
+                placed.push(current_line);
+            }
+            let height = font_size * 1.25;
+            let mut total_width = 0.0;
+            for (index, chunk) in placed.iter().enumerate() {
+                let width = text_width(chunk, font_size);
+                if index > 0 || cursor.0 > parent_x && cursor.0 + width > parent_x + available_width {
+                    cursor.1 += line.1.max(height);
+                    cursor.0 = parent_x;
+                    *line = (0.0, 0.0);
+                }
+                let x = cursor.0;
+                let y = cursor.1;
+                self.record_text(node, current.parent.unwrap_or(self.doc.root), chunk, x, y, width, height, parent_visible);
+                cursor.0 += width;
+                line.1 = line.1.max(height);
+                total_width += width;
+            }
+            return Ok(total_width);
+        }
+        if !matches!(current.kind, NodeKind::Element { .. }) {
+            return Ok(0.0);
+        }
+        self.layout_element(node, available_width, cursor, line, parent_x, parent_visible, viewport_width)
+    }
+}
+
+pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutResult, LayoutFailure> {
+    let sheet = StyleSheet::parse(doc);
+    let styles = sheet.compute_tree(doc);
+    let mut placer = Placer {
+        doc,
+        styles: &styles,
+        items: Vec::new(),
+        boxes: HashMap::new(),
+    };
+    let mut cursor = (0.0, 0.0);
+    let mut line = (0.0, 0.0);
+    let html = doc.document_element().ok_or_else(|| LayoutFailure::failed("Document has no root element"))?;
+    let body = doc.body().unwrap_or(html);
+    check_unsupported(&styles, html)?;
+    check_unsupported(&styles, body)?;
+    // Lay out body as a block filling the viewport.
+    placer.layout_element(body, viewport_width, &mut cursor, &mut line, 0.0, true, viewport_width)?;
+    let height = (cursor.1 + line.1).max(1.0);
+    let mut items = placer.items;
+    // Record html root box for completeness.
+    items.insert(
+        0,
+        LayoutItem {
+            node: html,
+            parent_node: Some(doc.root),
+            tag: "html".to_string(),
+            text: None,
+            x: 0.0,
+            y: 0.0,
+            width: viewport_width,
+            height: height.max(1.0),
+            style: styles.get(&html).cloned().unwrap_or_default(),
+            visible: true,
+        },
+    );
+    Ok(LayoutResult {
+        viewport_width,
+        viewport_height: 600.0_f64.max(height.min(4000.0)),
+        items,
+    })
+}
+
+impl LayoutResult {
+    pub fn box_for(&self, node: usize) -> Option<&LayoutItem> {
+        self.items
+            .iter()
+            .find(|item| item.node == node && item.text.is_none())
+    }
+
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<usize> {
+        let mut hit = None;
+        for item in &self.items {
+            if item.text.is_some() || !item.visible {
+                continue;
+            }
+            if x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height {
+                hit = Some(item.node);
+            }
+        }
+        hit
+    }
+}
+
+pub fn check_visibility(doc: &DomDocument, node: usize, styles: &HashMap<usize, ComputedStyle>) -> (&'static str, String) {
+    if !doc.is_connected(node) {
+        return ("element_detached", "Element is no longer attached to the document.".to_string());
+    }
+    let Some(style) = styles.get(&node) else {
+        return ("element_hidden", "Element has no layout box (display:none or detached).".to_string());
+    };
+    if doc.has_attr(node, "hidden") || style.display == "none" {
+        return ("element_hidden", "Element is hidden (display:none or hidden attribute).".to_string());
+    }
+    if style.visibility == "hidden" || style.visibility == "collapse" {
+        return ("element_hidden", "Element has visibility:hidden.".to_string());
+    }
+    if doc.tag_name(node) == Some("input") {
+        let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+        if kind == "hidden" {
+            return ("element_hidden", "Hidden input has no interactive box.".to_string());
+        }
+    }
+    if doc.has_attr(node, "disabled") || doc.attr(node, "aria-disabled") == Some("true") {
+        return ("element_disabled", "Element is disabled.".to_string());
+    }
+    ("ok", String::new())
+}
+
+pub fn compute_styles(doc: &DomDocument) -> HashMap<usize, ComputedStyle> {
+    StyleSheet::parse(doc).compute_tree(doc)
+}

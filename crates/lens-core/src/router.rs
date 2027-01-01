@@ -124,10 +124,6 @@ impl Router {
                 *outcomes.entry(outcome.to_string()).or_insert(0) += 1;
             }
         }
-        let mut routed = 0u64;
-        let mut pre_dispatch_reselected = 0u64;
-        let mut pinned_failures = 0u64;
-        let mut unknown_outcomes = 0u64;
         let mut routed_tasks: BTreeSet<String> = BTreeSet::new();
         let mut reselected_tasks: BTreeSet<String> = BTreeSet::new();
         let mut pinned_tasks: BTreeSet<String> = BTreeSet::new();
@@ -152,10 +148,10 @@ impl Router {
                 }
             }
         }
-        routed = routed_tasks.len() as u64;
-        pre_dispatch_reselected = reselected_tasks.len() as u64;
-        pinned_failures = pinned_tasks.len() as u64;
-        unknown_outcomes = unknown_tasks.len() as u64;
+        let routed = routed_tasks.len() as u64;
+        let pre_dispatch_reselected = reselected_tasks.len() as u64;
+        let pinned_failures = pinned_tasks.len() as u64;
+        let unknown_outcomes = unknown_tasks.len() as u64;
         json!({
             "totalTasks": tasks.len(),
             "routed": routed,

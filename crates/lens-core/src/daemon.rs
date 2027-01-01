@@ -1055,6 +1055,32 @@ fn record_dialog_events(
     }
 }
 
+fn map_lite_action_error(err: LensError, operation: &str) -> LensError {
+    let codes = [
+        "unsupported_capability",
+        "element_hidden",
+        "element_disabled",
+        "element_covered",
+        "element_offscreen",
+        "element_not_found",
+        "element_detached",
+        "not_editable",
+        "stale_ref",
+    ];
+    for code in codes {
+        if err.message.contains(&format!("{code}:")) || err.message.contains(&format!("\"{code}\"")) {
+            let exit = if code == "unsupported_capability" {
+                crate::error::EXIT_UNSUPPORTED
+            } else {
+                crate::error::EXIT_FAILURE
+            };
+            return LensError::new(code, format!("Lite engine {operation}: {}", err.message), exit)
+                .with_details(json!({ "engine": "lite", "operation": operation, "cause": code }));
+        }
+    }
+    err
+}
+
 fn resolve_ref_selector(
     state: &Arc<Mutex<DaemonState>>,
     session_id: &str,
@@ -2244,10 +2270,17 @@ fn handle_method(
             if reference.is_empty() {
                 return Err(LensError::usage("usage", "page.click requires a ref."));
             }
-            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.click")?;
+            let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            if engine == "lite" {
+                let result = cdp
+                    .send("LP.click", json!({ "selector": selector }), Some(&page_session))
+                    .map_err(|err| map_lite_action_error(err, "page.click"))?;
+                cdp.close();
+                return Ok(json!({ "sessionId": session_id, "engine": "lite", "ref": reference, "clicked": result["clicked"] }));
+            }
             let (rules, dialog_policy) = session_cdp_options(state, &session_id);
             apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
             let result = crate::page::click_selector(&mut cdp, &page_session, &selector)?;
@@ -2274,10 +2307,16 @@ fn handle_method(
             if reference.is_empty() {
                 return Err(LensError::usage("usage", "page.fill requires a ref."));
             }
-            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.fill")?;
+            let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            if engine == "lite" {
+                cdp.send("LP.fill", json!({ "selector": selector, "value": value }), Some(&page_session))
+                    .map_err(|err| map_lite_action_error(err, "page.fill"))?;
+                cdp.close();
+                return Ok(json!({ "sessionId": session_id, "engine": "lite", "ref": reference, "filled": true }));
+            }
             crate::page::fill_selector(&mut cdp, &page_session, &selector, value)?;
             cdp.close();
             Ok(json!({ "sessionId": session_id, "ref": reference, "filled": true }))
@@ -2288,10 +2327,17 @@ fn handle_method(
             if reference.is_empty() {
                 return Err(LensError::usage("usage", "page.type requires a ref."));
             }
-            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.type")?;
+            let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            if engine == "lite" {
+                let result = cdp
+                    .send("LP.type", json!({ "selector": selector, "text": text }), Some(&page_session))
+                    .map_err(|err| map_lite_action_error(err, "page.type"))?;
+                cdp.close();
+                return Ok(json!({ "sessionId": session_id, "engine": "lite", "ref": reference, "typed": result["value"] }));
+            }
             let result = crate::page::type_selector(&mut cdp, &page_session, &selector, text)?;
             cdp.close();
             Ok(json!({ "sessionId": session_id, "ref": reference, "typed": result["typed"] }))
@@ -2413,9 +2459,40 @@ fn handle_method(
             if path.is_empty() {
                 return Err(LensError::usage("usage", format!("{method} requires a path.")));
             }
-            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, method)?;
+            let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
+            if engine == "lite" {
+                let method_name = if method == "page.screenshot" { "Page.captureScreenshot" } else { "Page.printToPDF" };
+                let result = cdp
+                    .send(method_name, json!({ "format": "png" }), Some(&page_session))
+                    .map_err(|err| map_lite_action_error(err, method))?;
+                cdp.close();
+                let data = result.get("data").and_then(Value::as_str).unwrap_or("");
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                    .map_err(|err| LensError::failure("capture_failed", format!("Invalid capture data: {err}")))?;
+                let target_path = std::path::Path::new(path);
+                if let Some(parent) = target_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(target_path, &bytes)?;
+                return Ok(json!({
+                    "sessionId": session_id,
+                    "engine": "lite",
+                    "file": path,
+                    "bytes": bytes.len(),
+                    "redacted": result.get("redacted").and_then(Value::as_u64).unwrap_or(0),
+                }));
+            }
+            if engine != "chromium" {
+                return Err(LensError::new(
+                    "unsupported_capability",
+                    format!("Engine \"{engine}\" does not support {method}."),
+                    crate::error::EXIT_UNSUPPORTED,
+                ));
+            }
             let redacted = crate::page::apply_capture_redaction(&mut cdp, &page_session).unwrap_or(0);
             let result = if method == "page.screenshot" {
                 crate::page::screenshot(&mut cdp, &page_session, path)
@@ -2862,7 +2939,7 @@ fn handle_method(
             )?;
             let mut frames: Vec<Vec<u8>> = Vec::new();
             let started = Instant::now();
-            let mut drain = |cdp: &mut crate::cdp::CdpClient, frames: &mut Vec<Vec<u8>>| {
+            let drain = |cdp: &mut crate::cdp::CdpClient, frames: &mut Vec<Vec<u8>>| {
                 let events = cdp.take_events();
                 for event in events {
                     if event.get("method").and_then(Value::as_str) == Some("Page.screencastFrame") {

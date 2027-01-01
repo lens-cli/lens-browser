@@ -27,17 +27,40 @@ JSON-RPC 2.0 objects (`id`, `method`, `params`, optional `sessionId`; responses 
 
 | Method | Params | Result |
 |---|---|---|
-| `Runtime.evaluate` | `{expression, returnByValue?}` (session optional) | `{result:{type,value?}}` |
+| `Runtime.evaluate` | `{expression, returnByValue?}` (session optional) | `{result:{type,value?}}` (V8 page context when JS runtime is active) |
 | `LP.getText` | `{}` (session required) | `{text}` extracted visible text |
 | `LP.getMarkdown` | `{}` | `{markdown}` |
 | `LP.getLinks` | `{}` | `{links:[{text,href}]}` |
 | `LP.getForms` | `{}` | `{forms:[{role,type,name,id,placeholder,label,value,text}]}` |
-| `LP.getSnapshot` | `{}` | `{tree,refs:{eN:{role,name,tag}}}` |
+| `LP.getSnapshot` | `{}` | `{tree,refs:{eN:{role,name,tag,selector}}}` |
+| `LP.click` | `{selector}` | `{clicked,nodeId,tag}` (visits DOM, checks visibility/disabled/covered/offscreen, dispatches click through V8) |
+| `LP.fill` | `{selector,value}` | `{filled,value,nodeId}` (sets value, dispatches input/change) |
+| `LP.type` | `{selector,text}` | `{filled,value,nodeId}` (append text, dispatches input/change) |
+| `LP.layout` | `{}` | `{viewportWidth,viewportHeight,items:[{node,parent,tag,text,x,y,width,height,visible}]}` |
+| `LP.getComputedStyle` | `{selector}` | computed style subset `{display,visibility,position,color,backgroundColor,width,height,fontSize,padding,margin,borderWidth,borderColor}` |
 
 `Page.navigate` fetches `http(s)` URLs inside the target's page worker through the S019 HTTP core
-(per-target cookie jar persists across navigations), parses the response with html5ever, and stores the
-document in the worker for LP extraction. `Runtime.evaluate` supports `document.title` and `innerText`
-expressions in v0.1; full evaluation lands with the DOM/JS milestone.
+(per-target cookie jar persists across navigations), parses the response with html5ever into the Rust
+canonical DOM arena, executes scripts in a page-local V8 isolate (classic scripts and simple
+`type="module"` scripts without an import graph), runs timers/fetch/XHR under an 800 ms settlement
+window, and stores the resulting DOM in the worker for LP extraction. `Runtime.evaluate` evaluates in
+the V8 page context (awaiting promises up to the script deadline) and falls back to read-only DOM
+evaluation when no script runtime is needed.
+
+`Page.captureScreenshot` (PNG) and `Page.printToPDF` render the supported-CSS layout in the worker
+using the built-in rasterizer (see `docs/adr/0002-rendering.md`) and return base64 data plus the count
+of redacted sensitive nodes. Layout/render paths outside the supported CSS subset return
+`unsupported_capability`.
+
+The V8 DOM bridge keeps node handles as `(document epoch, node id)` pairs: document navigation or
+`document.open()/close()` bumps the epoch and stale wrappers throw a stale-document error instead of
+accessing the new document. The isolate is created with a heap limit derived from the worker heap
+budget, scripts run under a watchdog that terminates execution after `--worker-script-time-ms`
+(default 1000 ms), and a timeout or OOM terminates the page worker while sibling pages continue.
+The JS Web API contract is explicitly scoped: DOM wrappers, events, timers, Promise/microtasks,
+fetch (with CORS + credentials + preflight semantics), XMLHttpRequest, localStorage/sessionStorage,
+document.cookie, console, location, navigator; no Node/process/filesystem APIs, no canvas/WebGL or
+media playback, and no ES module import graph.
 
 ## Browser and runtime manifest
 
@@ -81,3 +104,12 @@ Pinned vectors live in `conformance/cdp-target-lifecycle.json`; the stored basel
 endpoint and the pinned Chromium build is `benchmarks/cdp-target-lifecycle-baseline.json`. Each later
 capability story (S019–S023) must pass its conformance vectors against the same baseline. Parity is
 claimed only for the enumerated subset above; all other methods return `-32601`.
+
+
+## Manifest and capability scope
+
+`Lens.getManifest` advertises `fetch` (`navigate`, `request`), `dom` (`parse`,
+`extract.text`, `extract.links`, `extract.forms`, `a11y.tree`), `cookies`, `js` (`execute`),
+`layout` (`compute`, `hitTest`, `visibility`), `input` (`click`, `type`, `fill`),
+`screenshots` (`capture`), and `pdf` (`render`). Constraints explicitly mark WebGL and media
+unsupported and list the CSS features outside the supported rendering subset.

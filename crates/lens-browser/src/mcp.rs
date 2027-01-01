@@ -25,7 +25,7 @@ fn tool_list() -> Value {
         "profile": {"type": "string"},
         "session": {"type": "string"},
     });
-    let mut props = |extra: Value| -> Value {
+    let props = |extra: Value| -> Value {
         let mut base = profile_or_session.clone();
         if let (Some(base_map), Some(extra_map)) = (base.as_object_mut(), extra.as_object()) {
             for (key, value) in extra_map {
