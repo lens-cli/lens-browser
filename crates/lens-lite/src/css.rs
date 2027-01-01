@@ -11,6 +11,12 @@ pub struct ComputedStyle {
     pub background_color: String,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    pub width_percent: Option<f64>,
+    pub max_width: Option<f64>,
+    pub max_width_percent: Option<f64>,
+    pub box_sizing: String,
+    pub margin_left_auto: bool,
+    pub margin_right_auto: bool,
     pub margin_top: f64,
     pub margin_right: f64,
     pub margin_bottom: f64,
@@ -224,6 +230,12 @@ impl StyleSheet {
             background_color: "transparent".to_string(),
             width: None,
             height: None,
+            width_percent: None,
+            max_width: None,
+            max_width_percent: None,
+            box_sizing: "content-box".to_string(),
+            margin_left_auto: false,
+            margin_right_auto: false,
             margin_top: ua_mt,
             margin_right: ua_mr,
             margin_bottom: ua_mb,
@@ -269,25 +281,45 @@ impl StyleSheet {
                         style.background_color = lower;
                     }
                 }
-                "width" => style.width = parse_px(&lower),
+                "width" => {
+                    style.width = parse_px(&lower);
+                    style.width_percent = if style.width.is_none() { parse_percent(&lower) } else { None };
+                }
                 "height" => style.height = parse_px(&lower),
+                "max-width" => {
+                    style.max_width = parse_px(&lower);
+                    style.max_width_percent = if style.max_width.is_none() { parse_percent(&lower) } else { None };
+                }
+                "box-sizing" => {
+                    if lower == "border-box" || lower == "content-box" {
+                        style.box_sizing = lower;
+                    }
+                }
                 "margin" => {
-                    let [top, right, bottom, left] = parse_box_values(&lower);
-                    style.margin_top = top;
-                    style.margin_right = right;
-                    style.margin_bottom = bottom;
-                    style.margin_left = left;
+                    let [top, right, bottom, left] = box_tokens(&lower);
+                    style.margin_top = parse_px(&top).unwrap_or(0.0);
+                    style.margin_right = parse_px(&right).unwrap_or(0.0);
+                    style.margin_bottom = parse_px(&bottom).unwrap_or(0.0);
+                    style.margin_left = parse_px(&left).unwrap_or(0.0);
+                    style.margin_left_auto = left == "auto";
+                    style.margin_right_auto = right == "auto";
                 }
                 "margin-top" => style.margin_top = parse_px(&lower).unwrap_or(0.0),
-                "margin-right" => style.margin_right = parse_px(&lower).unwrap_or(0.0),
+                "margin-right" => {
+                    style.margin_right_auto = lower == "auto";
+                    style.margin_right = parse_px(&lower).unwrap_or(0.0);
+                }
                 "margin-bottom" => style.margin_bottom = parse_px(&lower).unwrap_or(0.0),
-                "margin-left" => style.margin_left = parse_px(&lower).unwrap_or(0.0),
+                "margin-left" => {
+                    style.margin_left_auto = lower == "auto";
+                    style.margin_left = parse_px(&lower).unwrap_or(0.0);
+                }
                 "padding" => {
-                    let [top, right, bottom, left] = parse_box_values(&lower);
-                    style.padding_top = top;
-                    style.padding_right = right;
-                    style.padding_bottom = bottom;
-                    style.padding_left = left;
+                    let [top, right, bottom, left] = box_tokens(&lower);
+                    style.padding_top = parse_px(&top).unwrap_or(0.0);
+                    style.padding_right = parse_px(&right).unwrap_or(0.0);
+                    style.padding_bottom = parse_px(&bottom).unwrap_or(0.0);
+                    style.padding_left = parse_px(&left).unwrap_or(0.0);
                 }
                 "padding-top" => style.padding_top = parse_px(&lower).unwrap_or(0.0),
                 "padding-right" => style.padding_right = parse_px(&lower).unwrap_or(0.0),
@@ -360,14 +392,29 @@ pub fn parse_px(value: &str) -> Option<f64> {
     None
 }
 
-fn parse_box_values(value: &str) -> [f64; 4] {
-    let values: Vec<f64> = value.split_whitespace().filter_map(parse_px).collect();
-    match values.as_slice() {
-        [] => [0.0; 4],
-        [all] => [*all; 4],
+fn box_tokens(value: &str) -> [String; 4] {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    let [top, right, bottom, left] = match tokens.as_slice() {
+        [] => ["0", "0", "0", "0"],
+        [all] => [*all, *all, *all, *all],
         [vertical, horizontal] => [*vertical, *horizontal, *vertical, *horizontal],
         [top, horizontal, bottom] => [*top, *horizontal, *bottom, *horizontal],
         [top, right, bottom, left, ..] => [*top, *right, *bottom, *left],
+    };
+    [top.to_string(), right.to_string(), bottom.to_string(), left.to_string()]
+}
+
+pub fn parse_percent(value: &str) -> Option<f64> {
+    value.trim().strip_suffix('%')?.trim().parse::<f64>().ok()
+}
+
+pub fn length_css(px: Option<f64>, percent: Option<f64>) -> String {
+    if let Some(value) = px {
+        format!("{value}px")
+    } else if let Some(value) = percent {
+        format!("{value}%")
+    } else {
+        "auto".to_string()
     }
 }
 

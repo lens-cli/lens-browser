@@ -157,32 +157,60 @@ impl<'a> Placer<'a> {
         }
         let visible = parent_visible && style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
+        let border = style.border_width;
+        let extras_w = style.padding_left + style.padding_right + 2.0 * border;
+        let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
+        let border_box = style.box_sizing == "border-box";
         if style.display == "block" {
             if line.1 > 0.0 {
                 cursor.1 += line.1.max(style.font_size * 1.2);
                 cursor.0 = parent_x;
                 *line = (0.0, 0.0);
             }
-            let x = parent_x + style.margin_left;
-            let y = cursor.1 + style.margin_top;
-            let border = style.border_width;
-            let width = style
+            let mut margin_left = style.margin_left;
+            let margin_right = style.margin_right;
+            let explicit_width = style
                 .width
-                .unwrap_or_else(|| (available_width - style.margin_left - style.margin_right).max(0.0))
-                .max(0.0);
+                .or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+            let mut content_width = match explicit_width {
+                Some(width) if border_box => (width - extras_w).max(0.0),
+                Some(width) => width.max(0.0),
+                None => (available_width - margin_left - margin_right - extras_w).max(0.0),
+            };
+            let max_content = style
+                .max_width
+                .or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0))
+                .map(|limit| if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) });
+            if let Some(limit) = max_content {
+                content_width = content_width.min(limit);
+            }
+            let outer_width = content_width + extras_w;
+            if style.margin_left_auto || style.margin_right_auto {
+                let remaining = (available_width - outer_width - margin_left - margin_right).max(0.0);
+                match (style.margin_left_auto, style.margin_right_auto) {
+                    (true, true) => margin_left = remaining / 2.0,
+                    (true, false) => margin_left = remaining,
+                    (false, _) => {}
+                }
+            }
+            let x = parent_x + margin_left;
+            let y = cursor.1 + style.margin_top;
             let inner_x = x + border + style.padding_left;
             let inner_y = y + border + style.padding_top;
-            let inner_width = (width - 2.0 * border - style.padding_left - style.padding_right).max(0.0);
-            self.record_box(node, x, y, width, style.height.unwrap_or(0.0), visible);
+            self.record_box(node, x, y, outer_width, style.height.unwrap_or(0.0), visible);
             let mut content_cursor = (inner_x, inner_y);
             let mut content_line = (0.0, 0.0);
             let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
             for child in children {
-                self.layout_child(child, inner_width, &mut content_cursor, &mut content_line, inner_x, visible, viewport_width)?;
+                self.layout_child(child, content_width, &mut content_cursor, &mut content_line, inner_x, visible, viewport_width)?;
             }
-            let content_height = content_cursor.1 + content_line.1 - inner_y;
-            let auto_height = content_height + style.padding_top + style.padding_bottom + 2.0 * border;
-            let height = style.height.unwrap_or(auto_height).max(0.0);
+            let auto_content_height = (content_cursor.1 + content_line.1 - inner_y).max(0.0);
+            let content_height = match style.height {
+                Some(height) if border_box => (height - extras_h).max(0.0),
+                Some(height) => height.max(0.0),
+                None => auto_content_height,
+            };
+            let height = content_height + extras_h;
             if let Some(entry) = self.boxes.get_mut(&node) {
                 entry.3 = height;
             }
@@ -195,29 +223,50 @@ impl<'a> Placer<'a> {
             cursor.0 = parent_x;
             cursor.1 = y + height + style.margin_bottom;
             *line = (0.0, 0.0);
-            return Ok(width);
+            return Ok(outer_width);
         }
         // Inline / inline-block element.
-        let (mut width, mut height) = default_control_size(self.doc, node, &tag, style.font_size);
-        if let Some(explicit) = style.width {
-            width = explicit;
-        }
-        if let Some(explicit) = style.height {
-            height = explicit;
-        }
+        let (default_w, default_h) = default_control_size(self.doc, node, &tag, style.font_size);
         let text_content = self.doc.text_content(node);
-        if width == 0.0 && !text_content.trim().is_empty() {
-            width = text_width(text_content.trim(), style.font_size) + style.padding_left + style.padding_right + 2.0 * style.border_width;
+        let is_control = matches!(tag.as_str(), "button" | "input" | "select" | "textarea");
+        let default_content_w = if is_control {
+            (default_w - extras_w).max(0.0)
+        } else if default_w > 0.0 {
+            default_w
+        } else if !text_content.trim().is_empty() {
+            text_width(text_content.trim(), style.font_size)
+        } else {
+            0.0
+        };
+        let default_content_h = if is_control {
+            (default_h - extras_h).max(0.0)
+        } else {
+            style.font_size * 1.3
+        };
+        let explicit_width = style
+            .width
+            .or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+        let mut content_w = match explicit_width {
+            Some(width) if border_box => (width - extras_w).max(0.0),
+            Some(width) => width.max(0.0),
+            None => default_content_w,
+        };
+        if style.display == "inline-block" || is_control {
+            if let Some(limit) = style.max_width.or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0)) {
+                let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
+                content_w = content_w.min(max_content);
+            }
         }
-        if height == 0.0 {
-            height = style.font_size * 1.3 + style.padding_top + style.padding_bottom + 2.0 * style.border_width;
-        }
-        if tag == "button" || tag == "input" || tag == "select" || tag == "textarea" {
+        let content_h = match style.height {
+            Some(height) if border_box => (height - extras_h).max(0.0),
+            Some(height) => height.max(0.0),
+            None => default_content_h,
+        };
+        let mut width = content_w + extras_w;
+        let mut height = content_h + extras_h;
+        if is_control {
             width = width.max(16.0);
             height = height.max(16.0);
-        }
-        if style.display == "inline" && style.background_color != "transparent" {
-            // Keep inline styling box for rendering.
         }
         if cursor.0 > parent_x && cursor.0 + width > parent_x + available_width {
             cursor.1 += line.1.max(style.font_size * 1.2);
@@ -227,15 +276,30 @@ impl<'a> Placer<'a> {
         let x = cursor.0 + style.margin_left;
         let y = cursor.1 + style.margin_top;
         self.record_box(node, x, y, width, height, visible);
-        if style.display == "inline-block" || matches!(tag.as_str(), "button" | "input" | "textarea" | "select") {
-            let inner_x = x + style.border_width + style.padding_left;
-            let inner_y = y + style.border_width + style.padding_top;
-            let inner_width = (width - 2.0 * style.border_width - style.padding_left - style.padding_right).max(0.0);
+        if style.display == "inline-block" || is_control {
+            let inner_x = x + border + style.padding_left;
+            let inner_y = y + border + style.padding_top;
+            let inner_width = content_w;
             let mut inner_cursor = (inner_x, inner_y);
             let mut inner_line = (0.0, 0.0);
             let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
             for child in children {
                 self.layout_child(child, inner_width, &mut inner_cursor, &mut inner_line, inner_x, visible, viewport_width)?;
+            }
+            if style.height.is_none() {
+                let children_height = (inner_cursor.1 + inner_line.1 - inner_y).max(0.0);
+                if children_height > content_h {
+                    height = children_height + extras_h;
+                    if let Some(entry) = self.boxes.get_mut(&node) {
+                        entry.3 = height;
+                    }
+                    for item in self.items.iter_mut().rev() {
+                        if item.node == node && item.text.is_none() {
+                            item.height = height;
+                            break;
+                        }
+                    }
+                }
             }
         } else {
             let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();

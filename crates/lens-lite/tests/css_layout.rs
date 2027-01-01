@@ -132,3 +132,47 @@ fn bold_text_renders_more_glyph_pixels_in_png() {
     assert!(normal > 0, "normal glyph did not render");
     assert!(bold > normal, "bold glyph pixels ({bold}) should exceed normal ({normal})");
 }
+
+#[test]
+fn box_sizing_percent_max_width_and_auto_margins_apply() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #content { width: 100px; padding: 10px; border: 1px solid #000000; }
+        #borderbox { width: 100px; height: 50px; padding: 10px; box-sizing: border-box; }
+        #pct { width: 50%; }
+        #max { max-width: 300px; }
+        #center { width: 200px; margin: 0 auto; }
+        #sp { display: inline-block; width: 40px; padding: 5px; }
+    </style></head><body>
+        <div id="content">x</div>
+        <div id="borderbox">x</div>
+        <div id="pct">x</div>
+        <div id="max">x</div>
+        <div id="center">x</div>
+        <span id="sp">x</span>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let content = box_of("#content");
+    assert!((content.width - 122.0).abs() < 0.01, "content-box width: {}", content.width);
+    let borderbox = box_of("#borderbox");
+    assert!((borderbox.width - 100.0).abs() < 0.01, "border-box width: {}", borderbox.width);
+    assert!((borderbox.height - 50.0).abs() < 0.01, "border-box height: {}", borderbox.height);
+    let pct = box_of("#pct");
+    assert!((pct.width - 400.0).abs() < 0.01, "percent width: {}", pct.width);
+    let max = box_of("#max");
+    assert!((max.width - 300.0).abs() < 0.01, "max-width: {}", max.width);
+    let center = box_of("#center");
+    assert!((center.x - 300.0).abs() < 0.01, "centered x: {}", center.x);
+    let sp = box_of("#sp");
+    assert!((sp.width - 50.0).abs() < 0.01, "inline-block width: {}", sp.width);
+    let map = compute_styles(&doc);
+    let pct_node = doc.query_selector(doc.root, "#pct").unwrap();
+    assert_eq!(map[&pct_node].width_percent, Some(50.0));
+    let border_node = doc.query_selector(doc.root, "#borderbox").unwrap();
+    assert_eq!(map[&border_node].box_sizing, "border-box");
+}
