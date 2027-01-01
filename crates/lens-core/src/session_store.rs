@@ -37,6 +37,8 @@ pub struct SessionRecord {
     pub last_used_at: Option<String>,
     #[serde(default)]
     pub last_started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 fn default_schema_version() -> u32 {
@@ -109,7 +111,37 @@ impl SessionStore {
         mode: &str,
         owner_agent_id: Option<&str>,
     ) -> Result<SessionRecord, LensError> {
+        self.create_with_engine(profile, ephemeral, mode, owner_agent_id, None)
+    }
+
+    pub fn create_with_engine(
+        &self,
+        profile: Option<&str>,
+        ephemeral: bool,
+        mode: &str,
+        owner_agent_id: Option<&str>,
+        engine: Option<&str>,
+    ) -> Result<SessionRecord, LensError> {
         let mode = validate_mode(mode)?;
+        let engine = match engine {
+            None | Some("auto") => None,
+            Some("lite") => {
+                if !ephemeral {
+                    return Err(LensError::usage(
+                        "invalid_session",
+                        "The lite engine is anonymous; use --ephemeral with --engine lite.",
+                    ));
+                }
+                Some("lite".to_string())
+            }
+            Some("chromium") => Some("chromium".to_string()),
+            Some(other) => {
+                return Err(LensError::usage(
+                    "unsupported_engine",
+                    format!("Unknown engine \"{other}\". Use auto, lite, or chromium."),
+                ));
+            }
+        };
         if ephemeral && profile.is_some() {
             return Err(LensError::usage(
                 "invalid_session",
@@ -147,6 +179,7 @@ impl SessionStore {
             created_at: now_rfc3339(),
             last_used_at: None,
             last_started_at: None,
+            engine,
         };
         write_json_atomic(&self.file_for(&id)?, &record)?;
         Ok(record)

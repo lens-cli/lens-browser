@@ -5,6 +5,7 @@ pub mod browser;
 pub mod cdp;
 pub mod daemon;
 pub mod engine_registry;
+pub mod engine_runtime;
 pub mod error;
 pub mod fs_utils;
 pub mod identity;
