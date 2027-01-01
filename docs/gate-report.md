@@ -16,9 +16,9 @@ Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 | M0 | complete | contract/router/store/harness/baseline; M0 JS oracle retired |
 | M1 | complete | S018–S020, S032 isolation boundary; G1 pass |
 | M2 | complete for Chromium surface | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies |
-| M3 | partial | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within explicit scoped contracts (see ADRs 0001/0002); full Web API/CSS fidelity remains follow-on |
+| M3 | complete core | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within scoped contracts (ADRs 0001/0002); CI green on ubuntu/macOS/windows (run 53186865325); full Web API/CSS fidelity remains follow-on |
 | M4 | complete core | S024 MCP + HTTP/skills, S025 adapters, S026 flows/batch, S027 dashboard, S035 WebMCP/plugins |
-| M5 | partial | S028 threat model + matrices documented/review pending; S029 docs complete; S030 proof pack with explicit exceptions; S031 lite WebGL/media not implemented (Chromium eligible) |
+| M5 | partial | S028 threat model + matrices documented/review pending; S029 docs complete; S030 proof pack + gate report complete for current scope; S031 lite WebGL/media not implemented (Chromium eligible) |
 
 ## Security matrices
 

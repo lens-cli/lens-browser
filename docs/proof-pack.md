@@ -7,7 +7,7 @@ Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI r
 | Check | Command | Result |
 |---|---|---|
 | Rust workspace | `cargo test --workspace` | all tests pass (see per-crate suites below) |
-| CI matrix | GitHub Actions `.github/workflows/ci.yml` | green on ubuntu/macOS/windows for runtime/engine/adapters/MCP/plugins/dashboard/challenge commits |
+| CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (dev run 53186865325) |
 
 Per-crate Rust suites (counts from latest local run):
 - `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
