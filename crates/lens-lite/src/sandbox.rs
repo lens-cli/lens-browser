@@ -6,7 +6,7 @@ fn set_limit(resource: i32, value: u64) -> Result<(), String> {
         rlim_cur: value as libc::rlim_t,
         rlim_max: value as libc::rlim_t,
     };
-    let rc = unsafe { libc::setrlimit(resource, &limit) };
+    let rc = unsafe { libc::setrlimit(resource as _, &limit) };
     if rc == 0 {
         Ok(())
     } else {
@@ -48,7 +48,7 @@ fn apply_sandbox_profile() -> Result<(), String> {
 fn apply_seccomp_filter() -> Result<(), String> {
     use libc::{BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_MODE_FILTER, PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP};
 
-    const BPF_ABS: u16 = 0x20;
+    const BPF_ABS: u32 = libc::BPF_ABS;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     let denied: &[libc::c_long] = &[
@@ -135,12 +135,12 @@ fn apply_seccomp_filter() -> Result<(), String> {
 #[cfg(unix)]
 pub fn apply_worker_sandbox(heap_bytes: u64, time_ms: u64, rss_bytes: u64) -> Result<(), String> {
     let cpu_seconds = ((time_ms + 999) / 1000).max(1) + 1;
-    set_limit(libc::RLIMIT_CPU, cpu_seconds)?;
-    let _ = set_limit(libc::RLIMIT_CORE, 0);
+    set_limit(libc::RLIMIT_CPU as i32, cpu_seconds)?;
+    let _ = set_limit(libc::RLIMIT_CORE as i32, 0);
     #[cfg(target_os = "linux")]
     {
         let address_space = heap_bytes.saturating_add(256 * 1024 * 1024).max(384 * 1024 * 1024);
-        set_limit(libc::RLIMIT_AS, address_space)?;
+        set_limit(libc::RLIMIT_AS as i32, address_space)?;
     }
     let _ = (heap_bytes, rss_bytes);
     #[cfg(target_os = "macos")]
@@ -189,6 +189,9 @@ impl WorkerJob {
 pub struct WorkerJob {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
+
+#[cfg(windows)]
+unsafe impl Send for WorkerJob {}
 
 #[cfg(windows)]
 impl WorkerJob {
