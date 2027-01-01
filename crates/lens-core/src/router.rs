@@ -109,6 +109,64 @@ impl Router {
         }
     }
 
+    pub fn hit_rate_report(&self) -> Value {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut tasks: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
+        let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
+        for decision in &self.decisions {
+            let task_id = decision.get("taskId").and_then(Value::as_str).unwrap_or("").to_string();
+            tasks.entry(task_id).or_default().push(decision);
+            if let Some(reason) = decision.get("reason").and_then(Value::as_str) {
+                *reasons.entry(reason.to_string()).or_insert(0) += 1;
+            }
+            if let Some(outcome) = decision.get("outcome").and_then(Value::as_str) {
+                *outcomes.entry(outcome.to_string()).or_insert(0) += 1;
+            }
+        }
+        let mut routed = 0u64;
+        let mut pre_dispatch_reselected = 0u64;
+        let mut pinned_failures = 0u64;
+        let mut unknown_outcomes = 0u64;
+        let mut routed_tasks: BTreeSet<String> = BTreeSet::new();
+        let mut reselected_tasks: BTreeSet<String> = BTreeSet::new();
+        let mut pinned_tasks: BTreeSet<String> = BTreeSet::new();
+        let mut unknown_tasks: BTreeSet<String> = BTreeSet::new();
+        for (task_id, decisions) in &tasks {
+            for decision in decisions {
+                let outcome = decision.get("outcome").and_then(Value::as_str).unwrap_or("");
+                let reason = decision.get("reason").and_then(Value::as_str).unwrap_or("");
+                let action = decision.get("routeAction").and_then(Value::as_str).unwrap_or("");
+                if outcome == "ok" {
+                    routed_tasks.insert(task_id.clone());
+                }
+                if reason == "pre_dispatch_reselect" || action == "retried_other_engine" {
+                    reselected_tasks.insert(task_id.clone());
+                }
+                if outcome == "unknown_outcome" {
+                    unknown_tasks.insert(task_id.clone());
+                }
+                let pinned = decision.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                if pinned && !matches!(outcome, "ok" | "unknown_outcome") {
+                    pinned_tasks.insert(task_id.clone());
+                }
+            }
+        }
+        routed = routed_tasks.len() as u64;
+        pre_dispatch_reselected = reselected_tasks.len() as u64;
+        pinned_failures = pinned_tasks.len() as u64;
+        unknown_outcomes = unknown_tasks.len() as u64;
+        json!({
+            "totalTasks": tasks.len(),
+            "routed": routed,
+            "preDispatchReselected": pre_dispatch_reselected,
+            "pinnedFailures": pinned_failures,
+            "unknownOutcomes": unknown_outcomes,
+            "reasons": reasons,
+            "outcomes": outcomes,
+        })
+    }
+
     pub fn create_task(&mut self, options: TaskOptions) -> RouteTask {
         self.task_seq += 1;
         RouteTask {

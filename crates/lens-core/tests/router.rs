@@ -421,3 +421,67 @@ fn lens_error_supports_details() {
     let err = LensError::new("x", "y", 1).with_details(json!({"a": 1}));
     assert_eq!(err.details.unwrap()["a"], 1);
 }
+
+#[test]
+fn hit_rate_report_counts_routed_reselected_pinned_and_unknown() {
+    let lite = json!({
+        "manifestVersion": 1,
+        "engine": "lite",
+        "engineVersion": "0.0.0",
+        "protocol": {"name": "cdp-subset", "version": "0.1", "upstreamRevision": "devtools-protocol-1.3"},
+        "capabilities": [{"name": "dom", "operations": ["extract.text"]}, {"name": "fetch", "operations": ["navigate"]}],
+        "limits": {}
+    });
+    let chromium = json!({
+        "manifestVersion": 1,
+        "engine": "chromium",
+        "engineVersion": "0.0.0",
+        "protocol": {"name": "cdp", "version": "1.3", "upstreamRevision": "devtools-protocol-1.3"},
+        "capabilities": [{"name": "dom", "operations": ["extract.text"]}, {"name": "js", "operations": ["execute"]}, {"name": "fetch", "operations": ["navigate"]}],
+        "limits": {}
+    });
+    let mut registry = EngineRegistry::new();
+    registry.register(&lite).unwrap();
+    registry.register(&chromium).unwrap();
+    let mut router = Router::new(registry, OperationRegistry::new(), vec!["lite".into(), "chromium".into()]);
+    let mut task = router.create_task(TaskOptions::default());
+    let result = router.execute(
+        &mut task,
+        "page.text",
+        |invocation| {
+            assert_eq!(invocation.engine, "lite");
+            Ok(json!({"text": "hello"}))
+        },
+        ExecuteOptions::default(),
+    );
+    assert!(result.is_ok());
+
+    let mut pinned = router.create_task(TaskOptions::default());
+    pinned.pinned_engine = Some("lite".into());
+    pinned.has_state = true;
+    let missing = router.execute(
+        &mut pinned,
+        "eval",
+        |_| Ok(json!({"unexpected": true})),
+        ExecuteOptions::default(),
+    );
+    assert!(missing.is_err());
+
+    let mut unknown = router.create_task(TaskOptions::default());
+    let failed: Result<Value, LensError> = router.execute(
+        &mut unknown,
+        "open",
+        |_invocation| Err(EngineFailure::new("engine_error", FailurePhase::AfterDispatch).with_message("crash")),
+        ExecuteOptions::default(),
+    );
+    assert!(failed.is_err());
+
+    let report = router.hit_rate_report();
+    assert_eq!(report["routed"].as_u64().unwrap(), 1, "{report}");
+    assert_eq!(report["pinnedFailures"].as_u64().unwrap(), 1, "{report}");
+    assert_eq!(report["unknownOutcomes"].as_u64().unwrap(), 1, "{report}");
+    assert_eq!(report["totalTasks"].as_u64().unwrap(), 3, "{report}");
+    assert!(report["reasons"].as_object().map(|r| r.contains_key("capability_match")).unwrap_or(false), "{report}");
+    assert!(report["outcomes"].as_object().map(|r| r.contains_key("unsupported_capability") || r.contains_key("unknown_outcome")).unwrap_or(false), "{report}");
+    assert!(report["preDispatchReselected"].is_number());
+}

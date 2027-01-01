@@ -11,9 +11,10 @@ Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI r
 | CI matrix | GitHub Actions `.github/workflows/ci.yml` | green on ubuntu/macOS/windows for runtime/engine/adapters/MCP/plugins/dashboard/challenge commits |
 
 Per-crate Rust suites (counts from latest local run):
-- `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 14, `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 44 tests.
-- `lens-browser` integration: 25 test binaries covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
+- `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
+- `lens-browser` integration: 25 test binaries / 27 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
 - `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `dom` 5, `http` 11, `isolation` 8 — 28 tests.
+- Total Rust tests: 100.
 
 ## Gate G1 — lite corpus vs Chromium baseline
 
