@@ -16,7 +16,7 @@ Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 | M0 | complete | contract/router/store/harness/baseline; M0 JS oracle retired |
 | M1 | complete | S018–S020, S032 isolation boundary; G1 pass |
 | M2 | complete for Chromium surface | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies |
-| M3 | complete core | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within scoped contracts (ADRs 0001/0002); CI green on ubuntu/macOS/windows (run 53186865325); full Web API/CSS fidelity remains follow-on |
+| M3 | complete core | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within scoped contracts (ADRs 0001/0002); CSS layout fidelity expanded (UA defaults, box shorthands, content/border-box, percent/max widths, auto margins, em/rem/percent lengths, !important cascade, visibility override, relative offsets, bold PNG/PDF); CI runs 53186865325 and 53189990486 green on ubuntu/macOS/windows; full Web API/CSS fidelity remains follow-on |
 | M4 | complete core | S024 MCP + HTTP/skills, S025 adapters, S026 flows/batch, S027 dashboard, S035 WebMCP/plugins |
 | M5 | partial | S028 threat model + matrices documented/review pending; S029 docs complete; S030 proof pack + gate report complete for current scope; S031 lite WebGL/media not implemented (Chromium eligible) |
 
@@ -26,4 +26,4 @@ All implemented boundaries have passing tests mapped in `docs/threat-model.md` a
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, Chromatin rename pending scope confirmation.
+See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, and internal technical rename (crate/binary/`LENS_*` env names; user-facing product is Chromatin).

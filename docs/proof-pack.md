@@ -1,19 +1,19 @@
-# Chromatin Proof Pack (M0–M2 state)
+# Chromatin Proof Pack (current scope)
 
-Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI runs the same suite on `ubuntu-latest`, `macos-latest`, and `windows-latest` with Node 22. Re-run commands from the repo root; browser-dependent tests skip cleanly when Chromium is absent.
+Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI runs the Rust workspace suite on `ubuntu-latest`, `macos-latest`, and `windows-latest` (Rust-only; the legacy Node oracle is retired). Re-run commands from the repo root; browser-dependent tests skip cleanly when Chromium is absent.
 
 ## Suite results
 
 | Check | Command | Result |
 |---|---|---|
 | Rust workspace | `cargo test --workspace` | all tests pass (see per-crate suites below) |
-| CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (dev run 53186865325) |
+| CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (runs 53186865325, 53189990486 for code commit 004c764) |
 
 Per-crate Rust suites (counts from latest local run):
 - `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
 - `lens-browser` integration: 26 test binaries / 28 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
-- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `dom` 5, `http` 11, `isolation` 8, `js` 6 — 34 tests.
-- Total Rust tests: 107.
+- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `css_layout` 10, `dom` 5, `http` 11, `isolation` 8, `js` 6 — 44 tests.
+- Total Rust tests: 117.
 
 ## Gate G1 — lite corpus vs Chromium baseline
 
