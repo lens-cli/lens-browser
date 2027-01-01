@@ -198,3 +198,29 @@ fn ancestor_display_none_hides_descendants_but_visibility_can_be_overridden() {
     let (code, _) = lens_lite::layout::check_visibility(&doc, gone, &styles);
     assert_eq!(code, "element_hidden", "ancestor display:none must hide descendant from interaction");
 }
+
+#[test]
+fn em_rem_and_percent_font_and_box_lengths_resolve() {
+    let html = r#"<!doctype html><html><head><style>
+        html { font-size: 20px; }
+        .em { font-size: 1.5em; margin-top: 1em; width: 10em; padding-left: 0.5rem; }
+        .rem { font-size: 2rem; }
+        .percent { font-size: 150%; margin-top: 2em; }
+    </style></head><body>
+        <div class="em" id="em">x</div>
+        <div class="rem" id="rem">x</div>
+        <div class="percent" id="percent">x</div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let map = compute_styles(&doc);
+    let em = doc.query_selector(doc.root, "#em").unwrap();
+    assert_eq!(map[&em].font_size, 30.0);
+    assert_eq!(map[&em].margin_top, 30.0);
+    assert_eq!(map[&em].width, Some(300.0));
+    assert_eq!(map[&em].padding_left, 10.0);
+    let rem = doc.query_selector(doc.root, "#rem").unwrap();
+    assert_eq!(map[&rem].font_size, 40.0);
+    let percent = doc.query_selector(doc.root, "#percent").unwrap();
+    assert_eq!(map[&percent].font_size, 30.0);
+    assert_eq!(map[&percent].margin_top, 60.0);
+}

@@ -151,7 +151,7 @@ impl StyleSheet {
             .unwrap_or_default()
     }
 
-    pub fn compute(&self, doc: &DomDocument, node: usize, parent: Option<&ComputedStyle>) -> ComputedStyle {
+    pub fn compute(&self, doc: &DomDocument, node: usize, parent: Option<&ComputedStyle>, root_font_size: f64) -> ComputedStyle {
         let mut declarations: Vec<(u32, usize, String, String)> = Vec::new();
         for rule in &self.rules {
             let mut specificity = None;
@@ -192,6 +192,17 @@ impl StyleSheet {
         } else {
             parent.map(|value| value.font_weight.clone()).unwrap_or_else(|| "400".to_string())
         };
+        let inherited_font_size = parent.map(|value| value.font_size).unwrap_or(16.0);
+        let mut resolved_font_size = ua_font_size;
+        for (_, _, name, value) in &declarations {
+            if name == "font-size" {
+                if let Some(size) = parse_font_size(value, inherited_font_size, root_font_size) {
+                    resolved_font_size = size;
+                }
+            }
+        }
+        let font_size = resolved_font_size;
+        let len = |value: &str| parse_length(value, font_size, root_font_size);
         let (ua_mt, ua_mr, ua_mb, ua_ml, ua_pl) = match tag {
             "body" => (8.0, 8.0, 8.0, 8.0, 0.0),
             "p" => (ua_font_size, 0.0, ua_font_size, 0.0, 0.0),
@@ -246,7 +257,7 @@ impl StyleSheet {
             padding_left: ua_pl,
             border_width: 0.0,
             border_color: "#000000".to_string(),
-            font_size: ua_font_size,
+            font_size,
             font_weight: ua_weight,
             text_align: parent.map(|value| value.text_align.clone()).unwrap_or_else(|| "left".to_string()),
             unsupported: None,
@@ -282,12 +293,12 @@ impl StyleSheet {
                     }
                 }
                 "width" => {
-                    style.width = parse_px(&lower);
+                    style.width = len(&lower);
                     style.width_percent = if style.width.is_none() { parse_percent(&lower) } else { None };
                 }
-                "height" => style.height = parse_px(&lower),
+                "height" => style.height = len(&lower),
                 "max-width" => {
-                    style.max_width = parse_px(&lower);
+                    style.max_width = len(&lower);
                     style.max_width_percent = if style.max_width.is_none() { parse_percent(&lower) } else { None };
                 }
                 "box-sizing" => {
@@ -297,36 +308,36 @@ impl StyleSheet {
                 }
                 "margin" => {
                     let [top, right, bottom, left] = box_tokens(&lower);
-                    style.margin_top = parse_px(&top).unwrap_or(0.0);
-                    style.margin_right = parse_px(&right).unwrap_or(0.0);
-                    style.margin_bottom = parse_px(&bottom).unwrap_or(0.0);
-                    style.margin_left = parse_px(&left).unwrap_or(0.0);
+                    style.margin_top = len(&top).unwrap_or(0.0);
+                    style.margin_right = len(&right).unwrap_or(0.0);
+                    style.margin_bottom = len(&bottom).unwrap_or(0.0);
+                    style.margin_left = len(&left).unwrap_or(0.0);
                     style.margin_left_auto = left == "auto";
                     style.margin_right_auto = right == "auto";
                 }
-                "margin-top" => style.margin_top = parse_px(&lower).unwrap_or(0.0),
+                "margin-top" => style.margin_top = len(&lower).unwrap_or(0.0),
                 "margin-right" => {
                     style.margin_right_auto = lower == "auto";
-                    style.margin_right = parse_px(&lower).unwrap_or(0.0);
+                    style.margin_right = len(&lower).unwrap_or(0.0);
                 }
-                "margin-bottom" => style.margin_bottom = parse_px(&lower).unwrap_or(0.0),
+                "margin-bottom" => style.margin_bottom = len(&lower).unwrap_or(0.0),
                 "margin-left" => {
                     style.margin_left_auto = lower == "auto";
-                    style.margin_left = parse_px(&lower).unwrap_or(0.0);
+                    style.margin_left = len(&lower).unwrap_or(0.0);
                 }
                 "padding" => {
                     let [top, right, bottom, left] = box_tokens(&lower);
-                    style.padding_top = parse_px(&top).unwrap_or(0.0);
-                    style.padding_right = parse_px(&right).unwrap_or(0.0);
-                    style.padding_bottom = parse_px(&bottom).unwrap_or(0.0);
-                    style.padding_left = parse_px(&left).unwrap_or(0.0);
+                    style.padding_top = len(&top).unwrap_or(0.0);
+                    style.padding_right = len(&right).unwrap_or(0.0);
+                    style.padding_bottom = len(&bottom).unwrap_or(0.0);
+                    style.padding_left = len(&left).unwrap_or(0.0);
                 }
-                "padding-top" => style.padding_top = parse_px(&lower).unwrap_or(0.0),
-                "padding-right" => style.padding_right = parse_px(&lower).unwrap_or(0.0),
-                "padding-bottom" => style.padding_bottom = parse_px(&lower).unwrap_or(0.0),
-                "padding-left" => style.padding_left = parse_px(&lower).unwrap_or(0.0),
+                "padding-top" => style.padding_top = len(&lower).unwrap_or(0.0),
+                "padding-right" => style.padding_right = len(&lower).unwrap_or(0.0),
+                "padding-bottom" => style.padding_bottom = len(&lower).unwrap_or(0.0),
+                "padding-left" => style.padding_left = len(&lower).unwrap_or(0.0),
                 "border" | "border-width" => {
-                    style.border_width = lower.split_whitespace().find_map(parse_px).unwrap_or(0.0);
+                    style.border_width = lower.split_whitespace().find_map(|token| len(token)).unwrap_or(0.0);
                     if let Some(color) = extract_color(&lower) {
                         style.border_color = color;
                     }
@@ -336,7 +347,7 @@ impl StyleSheet {
                         style.border_color = color;
                     }
                 }
-                "font-size" => style.font_size = parse_px(&lower).unwrap_or(style.font_size),
+                "font-size" => {}
                 "font-weight" => style.font_weight = lower,
                 "text-align" => style.text_align = lower,
                 "transform" | "float" | "animation" | "transition" => {
@@ -353,18 +364,19 @@ impl StyleSheet {
 
     pub fn compute_tree(&self, doc: &DomDocument) -> HashMap<usize, ComputedStyle> {
         let mut map = HashMap::new();
-        fn walk(sheet: &StyleSheet, doc: &DomDocument, node: usize, parent: Option<&ComputedStyle>, map: &mut HashMap<usize, ComputedStyle>) {
-            let style = sheet.compute(doc, node, parent);
+        fn walk(sheet: &StyleSheet, doc: &DomDocument, node: usize, parent: Option<&ComputedStyle>, root_font_size: f64, map: &mut HashMap<usize, ComputedStyle>) {
+            let style = sheet.compute(doc, node, parent, root_font_size);
+            let next_root = if doc.tag_name(node) == Some("html") { style.font_size } else { root_font_size };
             map.insert(node, style.clone());
             if let Some(children) = doc.node(node).map(|item| item.children.clone()) {
                 for child in children {
                     if matches!(doc.node(child).map(|item| &item.kind), Some(NodeKind::Element { .. })) {
-                        walk(sheet, doc, child, Some(&style), map);
+                        walk(sheet, doc, child, Some(&style), next_root, map);
                     }
                 }
             }
         }
-        walk(self, doc, doc.root, None, &mut map);
+        walk(self, doc, doc.root, None, 16.0, &mut map);
         map
     }
 }
@@ -390,6 +402,46 @@ pub fn parse_px(value: &str) -> Option<f64> {
         return Some(0.0);
     }
     None
+}
+
+pub fn parse_length(value: &str, font_size: f64, root_font_size: f64) -> Option<f64> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if let Some(px) = parse_px(&trimmed) {
+        return Some(px);
+    }
+    if let Some(number) = trimmed.strip_suffix("rem") {
+        return number.trim().parse::<f64>().ok().map(|value| value * root_font_size);
+    }
+    if let Some(number) = trimmed.strip_suffix("em") {
+        return number.trim().parse::<f64>().ok().map(|value| value * font_size);
+    }
+    None
+}
+
+fn parse_font_size(value: &str, parent_font_size: f64, root_font_size: f64) -> Option<f64> {
+    let lower = value.trim().to_ascii_lowercase();
+    if let Some(percent) = parse_percent(&lower) {
+        return Some((parent_font_size * percent / 100.0).max(0.0));
+    }
+    if let Some(px) = parse_px(&lower) {
+        return Some(px.max(0.0));
+    }
+    if let Some(number) = lower.strip_suffix("rem") {
+        return number.trim().parse::<f64>().ok().map(|value| (value * root_font_size).max(0.0));
+    }
+    if let Some(number) = lower.strip_suffix("em") {
+        return number.trim().parse::<f64>().ok().map(|value| (value * parent_font_size).max(0.0));
+    }
+    match lower.as_str() {
+        "xx-small" => Some(parent_font_size * 0.6),
+        "x-small" => Some(parent_font_size * 0.75),
+        "small" => Some(parent_font_size * 0.89),
+        "medium" => Some(parent_font_size),
+        "large" => Some(parent_font_size * 1.2),
+        "x-large" => Some(parent_font_size * 1.5),
+        "xx-large" => Some(parent_font_size * 2.0),
+        _ => None,
+    }
 }
 
 fn box_tokens(value: &str) -> [String; 4] {
