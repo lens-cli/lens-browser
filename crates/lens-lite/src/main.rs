@@ -161,7 +161,11 @@ impl WorkerHandle {
             .arg(config.script_time_ms.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if std::env::var_os("LENS_LITE_WORKER_STDERR").is_some() {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            });
         let mut child = command.spawn()?;
         let job = lens_lite::sandbox::WorkerJob::attach(&child, config.rss_bytes, config.time_ms)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::PermissionDenied, message))?;
@@ -226,8 +230,22 @@ impl WorkerHandle {
     }
 
     fn exit_reason(&mut self) -> String {
-        match self.child.try_wait() {
-            Ok(Some(status)) => {
+        let mut waited = None;
+        let started = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    waited = Some(status);
+                    break;
+                }
+                Ok(None) if started.elapsed() < Duration::from_millis(250) => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
+        match waited {
+            Some(status) => {
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;

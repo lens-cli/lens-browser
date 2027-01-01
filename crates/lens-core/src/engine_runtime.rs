@@ -55,7 +55,11 @@ pub fn start_lite_engine(allow_private_network: bool) -> Result<StartedEngine, L
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if std::env::var_os("LENS_LITE_WORKER_STDERR").is_some() {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
     let mut child = command.spawn().map_err(|err| {
         LensError::new(
             "lite_start_failed",
