@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -197,6 +197,24 @@ fn disallowed_v4(v4: Ipv4Addr) -> bool {
         || octets[0] == 0
 }
 
+pub fn validate_addresses(addrs: &[SocketAddr], allow_private_network: bool) -> Result<(), FetchError> {
+    if addrs.is_empty() {
+        return Err(FetchError::new("dns_error", "No resolved addresses."));
+    }
+    if !allow_private_network {
+        for addr in addrs {
+            if is_disallowed_ip(addr.ip()) {
+                return Err(FetchError::new(
+                    "ssrf_blocked",
+                    format!("Refusing request to private or local address {}", addr.ip()),
+                )
+                .with_details(json!({ "address": addr.ip().to_string() })));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_url(url: &Url, config: &FetchConfig) -> Result<(), FetchError> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(FetchError::new("invalid_url", format!("Unsupported scheme: {}", url.scheme())));
@@ -208,23 +226,13 @@ pub fn validate_url(url: &Url, config: &FetchConfig) -> Result<(), FetchError> {
         .host_str()
         .ok_or_else(|| FetchError::new("invalid_url", "URL host is required."))?;
     let port = url.port_or_known_default().unwrap_or(80);
-    let addrs: Vec<_> = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|err| FetchError::new("dns_error", format!("Could not resolve {host}: {err}")))?
         .collect();
-    if addrs.is_empty() {
-        return Err(FetchError::new("dns_error", format!("No addresses for {host}")));
-    }
-    if !config.allow_private_network {
-        for addr in &addrs {
-            if is_disallowed_ip(addr.ip()) {
-                return Err(FetchError::new(
-                    "ssrf_blocked",
-                    format!("Refusing request to private or local address {}", addr.ip()),
-                )
-                .with_details(json!({ "host": host, "address": addr.ip().to_string() })));
-            }
-        }
+    if let Err(err) = validate_addresses(&addrs, config.allow_private_network) {
+        let details = err.details.clone().unwrap_or(Value::Null);
+        return Err(err.with_details(json!({ "host": host, "address": details })));
     }
     Ok(())
 }
@@ -258,8 +266,17 @@ impl HttpClient {
     }
 
     fn build_agent(&self) -> Result<ureq::Agent, FetchError> {
+        let allow_private = self.config.allow_private_network;
+        let resolver = move |netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
+            let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+            match validate_addresses(&addrs, allow_private) {
+                Ok(()) => Ok(addrs),
+                Err(err) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("ssrf_blocked: {}", err.message))),
+            }
+        };
         let mut builder = ureq::AgentBuilder::new()
             .timeout(Duration::from_millis(self.config.timeout_ms))
+            .resolver(resolver)
             .redirects(0);
         if let Some(proxy) = &self.config.proxy {
             let parsed = ureq::Proxy::new(proxy)
@@ -292,7 +309,13 @@ impl HttpClient {
                         || lower.contains("would block")
                         || request_started.elapsed() + Duration::from_millis(15)
                             >= Duration::from_millis(self.config.timeout_ms);
-                    let code = if timed_out { "timeout" } else { "transport_error" };
+                    let code = if lower.contains("ssrf_blocked") {
+                        "ssrf_blocked"
+                    } else if timed_out {
+                        "timeout"
+                    } else {
+                        "transport_error"
+                    };
                     return Err(FetchError::new(code, message));
                 }
             };

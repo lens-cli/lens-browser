@@ -157,3 +157,77 @@ fn serve_fetches_static_pages_and_answers_lp_extraction() {
     let _ = cdp.send("Browser.close", json!({}), None);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn serve_persists_cookies_across_navigations_in_one_target() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let raw = String::from_utf8_lossy(&buffer).to_string();
+            let line = raw.lines().next().unwrap_or("").to_string();
+            let cookie_header = raw
+                .lines()
+                .find(|line| line.to_lowercase().starts_with("cookie:"))
+                .unwrap_or("")
+                .to_string();
+            let (body, extra) = if line.contains("/set") {
+                (
+                    "<html><head><title>Set</title></head><body><p>SET_DONE</p></body></html>".to_string(),
+                    "Set-Cookie: sid=persisted; Path=/\r\n".to_string(),
+                )
+            } else if cookie_header.contains("sid=persisted") {
+                ("<html><head><title>Check</title></head><body><p>COOKIE_SEEN</p></body></html>".to_string(), String::new())
+            } else {
+                ("<html><head><title>Check</title></head><body><p>COOKIE_MISSING</p></body></html>".to_string(), String::new())
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{}",
+                body.len(),
+                extra,
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let mut child = Command::new(exe())
+        .args(["serve", "--port", "0", "--allow-private-network"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let ready: Value = serde_json::from_str(line.trim()).unwrap();
+    let endpoint = ready["endpoint"].as_str().unwrap().to_string();
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let target_id = cdp
+        .send("Target.createTarget", json!({ "url": "about:blank" }), None)
+        .unwrap()["targetId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let session = cdp
+        .send("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None)
+        .unwrap()["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    cdp.send("Page.enable", json!({}), Some(&session)).unwrap();
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/set") }), Some(&session)).unwrap();
+    let text_set = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    assert!(text_set["text"].as_str().unwrap().contains("SET_DONE"));
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/check") }), Some(&session)).unwrap();
+    let text_check = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    assert!(
+        text_check["text"].as_str().unwrap().contains("COOKIE_SEEN"),
+        "cookie not sent on second navigation: {text_check}"
+    );
+    let _ = cdp.send("Browser.close", json!({}), None);
+    assert!(child.wait().unwrap().success());
+}

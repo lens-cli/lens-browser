@@ -181,3 +181,55 @@ fn body_and_decompression_caps_are_enforced() {
         .unwrap_err();
     assert_eq!(err.code, "decompression_bomb");
 }
+
+#[test]
+fn ssrf_address_validation_rejects_mixed_and_private_ranges() {
+    use lens_lite::http::validate_addresses;
+    use std::net::SocketAddr;
+    let public: SocketAddr = "8.8.8.8:80".parse().unwrap();
+    let private: SocketAddr = "10.0.0.1:80".parse().unwrap();
+    assert!(validate_addresses(&[public], false).is_ok());
+    let err = validate_addresses(&[public, private], false).unwrap_err();
+    assert_eq!(err.code, "ssrf_blocked");
+    assert!(validate_addresses(&[public, private], true).is_ok());
+    assert_eq!(validate_addresses(&[], true).unwrap_err().code, "dns_error");
+}
+
+#[test]
+fn proxy_routes_requests_through_configured_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_clone = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            *seen_clone.lock().unwrap() = String::from_utf8_lossy(&buffer[..read]).lines().next().unwrap_or("").to_string();
+            let body = "PROXY_OK";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let config = FetchConfig {
+        allow_private_network: true,
+        timeout_ms: 2000,
+        proxy: Some(format!("http://127.0.0.1:{proxy_port}")),
+        ..Default::default()
+    };
+    let response = HttpClient::new(config)
+        .fetch("http://127.0.0.1:1/via-proxy")
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "PROXY_OK");
+    assert!(
+        seen.lock().unwrap().contains("http://127.0.0.1:1/via-proxy"),
+        "proxy did not receive absolute URL: {}",
+        seen.lock().unwrap()
+    );
+}

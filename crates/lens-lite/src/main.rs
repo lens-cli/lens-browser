@@ -14,11 +14,11 @@ const PROTOCOL_VERSION: &str = "0.1";
 const UPSTREAM_REVISION: &str = "devtools-protocol-1.3";
 const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Clone)]
 struct Target {
     url: String,
     title: String,
     html: String,
+    http: lens_lite::http::HttpClient,
 }
 
 struct LiteState {
@@ -70,11 +70,23 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
             }
             "Target.createTarget" => {
                 let url = params.get("url").and_then(Value::as_str).unwrap_or("about:blank").to_string();
+                let allow_private = state.lock().unwrap().allow_private_network;
                 let mut guard = state.lock().unwrap();
                 guard.next_target += 1;
                 let target_id = format!("T{}", guard.next_target);
                 let title = if url == "about:blank" { String::new() } else { "LensLite".to_string() };
-                guard.targets.insert(target_id.clone(), Target { url, title, html: String::new() });
+                guard.targets.insert(
+                    target_id.clone(),
+                    Target {
+                        url,
+                        title,
+                        html: String::new(),
+                        http: lens_lite::http::HttpClient::new(lens_lite::http::FetchConfig {
+                            allow_private_network: allow_private,
+                            ..Default::default()
+                        }),
+                    },
+                );
                 Ok(json!({ "targetId": target_id }))
             }
             "Target.closeTarget" => {
@@ -113,16 +125,18 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
                 };
                 let target_id = session_id.trim_start_matches("S_").to_string();
                 let url = params.get("url").and_then(Value::as_str).unwrap_or("about:blank").to_string();
-                let allow_private = state.lock().unwrap().allow_private_network;
                 let mut title = String::new();
                 let mut html = String::new();
                 if url.starts_with("http://") || url.starts_with("https://") {
-                    let config = lens_lite::http::FetchConfig {
-                        allow_private_network: allow_private,
-                        ..Default::default()
+                    let fetched = {
+                        let mut guard = state.lock().unwrap();
+                        let Some(target) = guard.targets.get_mut(&target_id) else {
+                            return Err((-32000, format!("No target for session {session_id}")));
+                        };
+                        let client = &mut target.http;
+                        client.fetch(&url)
                     };
-                    let mut client = lens_lite::http::HttpClient::new(config);
-                    match client.fetch(&url) {
+                    match fetched {
                         Ok(response) => {
                             html = response.text();
                             title = lens_lite::dom::extract_title(&html);
