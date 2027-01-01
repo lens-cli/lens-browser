@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use url::Url;
@@ -280,16 +280,19 @@ impl HttpClient {
             if let Some(cookie) = self.cookies.header_for(&current) {
                 request = request.set("Cookie", &cookie);
             }
+            let request_started = Instant::now();
             let response = match request.call() {
                 Ok(response) => response,
                 Err(ureq::Error::Status(_, response)) => response,
                 Err(ureq::Error::Transport(transport)) => {
                     let message = transport.to_string();
-                    let code = if message.to_lowercase().contains("timed out") || message.to_lowercase().contains("timeout") {
-                        "timeout"
-                    } else {
-                        "transport_error"
-                    };
+                    let lower = message.to_lowercase();
+                    let timed_out = lower.contains("timed out")
+                        || lower.contains("timeout")
+                        || lower.contains("would block")
+                        || request_started.elapsed() + Duration::from_millis(15)
+                            >= Duration::from_millis(self.config.timeout_ms);
+                    let code = if timed_out { "timeout" } else { "transport_error" };
                     return Err(FetchError::new(code, message));
                 }
             };
