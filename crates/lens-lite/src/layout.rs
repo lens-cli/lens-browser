@@ -157,6 +157,17 @@ impl<'a> Placer<'a> {
         }
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
+        let item_start = self.items.len();
+        let relative_dx = if style.position == "relative" {
+            style.left.or_else(|| style.right.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let relative_dy = if style.position == "relative" {
+            style.top.or_else(|| style.bottom.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
         let border = style.border_width;
         let extras_w = style.padding_left + style.padding_right + 2.0 * border;
         let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
@@ -223,6 +234,7 @@ impl<'a> Placer<'a> {
             cursor.0 = parent_x;
             cursor.1 = y + height + style.margin_bottom;
             *line = (0.0, 0.0);
+            self.apply_relative_offset(item_start, relative_dx, relative_dy);
             return Ok(outer_width);
         }
         // Inline / inline-block element.
@@ -310,7 +322,25 @@ impl<'a> Placer<'a> {
         cursor.0 = x + width + style.margin_right;
         line.1 = line.1.max(height + style.margin_top + style.margin_bottom);
         line.0 = line.0.max(cursor.0 - parent_x);
+        self.apply_relative_offset(item_start, relative_dx, relative_dy);
         Ok(width)
+    }
+
+    fn apply_relative_offset(&mut self, item_start: usize, dx: f64, dy: f64) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for item in &mut self.items[item_start..] {
+            item.x += dx;
+            item.y += dy;
+        }
+        let moved: Vec<usize> = self.items[item_start..].iter().map(|item| item.node).collect();
+        for node in moved {
+            if let Some(entry) = self.boxes.get_mut(&node) {
+                entry.0 += dx;
+                entry.1 += dy;
+            }
+        }
     }
 
     fn layout_child(

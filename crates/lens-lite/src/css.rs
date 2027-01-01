@@ -15,6 +15,10 @@ pub struct ComputedStyle {
     pub max_width: Option<f64>,
     pub max_width_percent: Option<f64>,
     pub box_sizing: String,
+    pub top: Option<f64>,
+    pub right: Option<f64>,
+    pub bottom: Option<f64>,
+    pub left: Option<f64>,
     pub margin_left_auto: bool,
     pub margin_right_auto: bool,
     pub margin_top: f64,
@@ -260,6 +264,10 @@ impl StyleSheet {
             max_width: None,
             max_width_percent: None,
             box_sizing: "content-box".to_string(),
+            top: None,
+            right: None,
+            bottom: None,
+            left: None,
             margin_left_auto: false,
             margin_right_auto: false,
             margin_top: ua_mt,
@@ -321,6 +329,10 @@ impl StyleSheet {
                         style.box_sizing = lower;
                     }
                 }
+                "top" => style.top = len(&lower),
+                "right" => style.right = len(&lower),
+                "bottom" => style.bottom = len(&lower),
+                "left" => style.left = len(&lower),
                 "margin" => {
                     let [top, right, bottom, left] = box_tokens(&lower);
                     style.margin_top = len(&top).unwrap_or(0.0);

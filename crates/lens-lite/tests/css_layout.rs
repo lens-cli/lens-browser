@@ -249,3 +249,29 @@ fn important_declarations_and_comments_cascade_correctly() {
     assert_eq!(map[&c].background_color, "#112233", "comments inside rule bodies must be ignored");
     assert_eq!(map[&d].background_color, "#445566", "stylesheet !important must beat normal inline background");
 }
+
+#[test]
+fn relative_position_offsets_visual_boxes_without_moving_flow() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        .rel { position: relative; top: 10px; left: 25px; width: 100px; height: 20px; }
+        .child { width: 20px; height: 10px; }
+        .after { width: 100px; height: 30px; }
+    </style></head><body>
+        <div id="rel" class="rel"><div class="child"></div></div>
+        <div id="after" class="after"></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let rel = doc.query_selector(doc.root, "#rel").unwrap();
+    let child = doc.query_selector(doc.root, ".child").unwrap();
+    let after = doc.query_selector(doc.root, "#after").unwrap();
+    let rel_box = layout.box_for(rel).unwrap();
+    assert!((rel_box.x - 25.0).abs() < 0.01 && (rel_box.y - 10.0).abs() < 0.01, "relative box offset: {:?}", (rel_box.x, rel_box.y));
+    let child_box = layout.box_for(child).unwrap();
+    assert!((child_box.x - 25.0).abs() < 0.01 && (child_box.y - 10.0).abs() < 0.01, "descendant should move with relative ancestor: {:?}", (child_box.x, child_box.y));
+    let after_box = layout.box_for(after).unwrap();
+    assert!((after_box.x - 0.0).abs() < 0.01 && (after_box.y - 20.0).abs() < 0.01, "following flow must ignore relative offset: {:?}", (after_box.x, after_box.y));
+    let hit = layout.hit_test(30.0, 15.0);
+    assert_eq!(hit, Some(child), "hit test should use shifted boxes");
+}
