@@ -956,6 +956,79 @@ fn apply_session_cdp_options(
     Ok(())
 }
 
+const CHALLENGE_DETECT_SCRIPT: &str = r#"(() => {
+  const html = document.documentElement ? document.documentElement.outerHTML : '';
+  const lower = html.toLowerCase();
+  const text = document.body ? document.body.innerText : '';
+  const iframeSources = Array.from(document.querySelectorAll('iframe')).map(frame => (frame.getAttribute('src') || '').toLowerCase());
+  const has = (pattern) => lower.includes(pattern) || iframeSources.some(src => src.includes(pattern));
+  let type = null;
+  if (document.querySelector('.cf-turnstile, [class*="cf-turnstile"], iframe[src*="challenges.cloudflare.com"]')) {
+    type = 'turnstile';
+  } else if (has('recaptcha') || document.querySelector('.g-recaptcha')) {
+    type = 'recaptcha';
+  } else if (has('hcaptcha') || document.querySelector('.h-captcha')) {
+    type = 'hcaptcha';
+  } else if (has('arkoselabs') || has('funcaptcha') || document.querySelector('#FunCaptcha')) {
+    type = 'arkose';
+  } else if (/just a moment|checking your browser|attention required/i.test(text) && (lower.includes('cf-challenge') || lower.includes('challenge-platform') || lower.includes('cloudflare'))) {
+    type = 'cloudflare_interstitial';
+  } else if (/verify you are human|are you a robot|human verification|complete the security check|confirm you are human/i.test(text)) {
+    type = 'generic_human';
+  }
+  return JSON.stringify(type ? { detected: true, type, origin: location.origin } : { detected: false, type: null, origin: location.origin });
+})()"#;
+
+fn detect_challenge(cdp: &mut crate::cdp::CdpClient, page_session: &str) -> Result<Value, LensError> {
+    let raw = cdp.evaluate(page_session, CHALLENGE_DETECT_SCRIPT)?;
+    let parsed: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({ "detected": false, "type": null, "origin": "" }));
+    Ok(json!({
+        "detected": parsed.get("detected").and_then(Value::as_bool).unwrap_or(false),
+        "type": parsed.get("type").cloned().unwrap_or(Value::Null),
+        "origin": parsed.get("origin").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+fn profile_for_session(state: &Arc<Mutex<DaemonState>>, session_id: &str) -> Option<String> {
+    let guard = state.lock().unwrap();
+    guard
+        .sessions
+        .get(session_id)
+        .ok()
+        .and_then(|record| record.profile)
+}
+
+fn challenge_events_path(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<std::path::PathBuf, LensError> {
+    let guard = state.lock().unwrap();
+    Ok(guard.profiles.dir_for(profile)?.join("challenges.json"))
+}
+
+fn record_challenge_event(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    event: Value,
+) -> Result<Value, LensError> {
+    let Some(profile) = profile_for_session(state, session_id) else {
+        return Ok(event);
+    };
+    let path = challenge_events_path(state, &profile)?;
+    let mut events = read_json_if_exists::<Value>(&path)?
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    events.push(event.clone());
+    if events.len() > 100 {
+        let overflow = events.len() - 100;
+        events.drain(0..overflow);
+    }
+    write_json_atomic(&path, &Value::Array(events))?;
+    Ok(event)
+}
+
+fn new_challenge_event_id() -> String {
+    let bytes: [u8; 6] = rand::random();
+    format!("c_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+}
+
 fn record_dialog_events(
     state: &Arc<Mutex<DaemonState>>,
     session_id: &str,
@@ -1707,6 +1780,180 @@ fn handle_method(
             let call_params = params.get("params").cloned().unwrap_or(json!({}));
             let session_id = params.get("sessionId").and_then(Value::as_str);
             crate::adapters::call_adapter(name, command, &call_params, session_id)
+        }
+        "page.challenge" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.challenge")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let challenge = detect_challenge(&mut cdp, &page_session)?;
+            cdp.close();
+            if challenge["detected"].as_bool() == Some(true) {
+                let event = json!({
+                    "id": new_challenge_event_id(),
+                    "type": challenge["type"],
+                    "origin": challenge["origin"],
+                    "strategy": "detect",
+                    "outcome": "detected",
+                    "attempts": 0,
+                    "timestamp": now_rfc3339(),
+                });
+                let _ = record_challenge_event(state, &session_id, event);
+            }
+            Ok(json!({
+                "sessionId": session_id,
+                "challenge": challenge,
+                "handoffRequired": challenge["detected"].as_bool() == Some(true),
+            }))
+        }
+        "challenge.events" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            if profile.is_empty() {
+                return Err(LensError::usage("usage", "challenge.events requires a profile."));
+            }
+            let path = challenge_events_path(state, profile)?;
+            let events = read_json_if_exists::<Value>(&path)?.unwrap_or(json!([]));
+            Ok(json!({ "profile": profile, "events": events }))
+        }
+        "challenge.handle" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            if profile.is_empty() {
+                return Err(LensError::usage("usage", "challenge.handle requires a profile."));
+            }
+            let max_attempts = params.get("maxAttempts").and_then(Value::as_u64).unwrap_or(2).clamp(1, 5);
+            let auto_pass_ms = params.get("autoPassMs").and_then(Value::as_u64).unwrap_or(800).min(10_000);
+            let handoff_mode = params.get("mode").and_then(Value::as_str).unwrap_or("headed");
+            let handoff_timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(600_000);
+            let agent_eval = params.get("agentEval").and_then(Value::as_str);
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "challenge.handle")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let initial = detect_challenge(&mut cdp, &page_session)?;
+            if initial["detected"].as_bool() != Some(true) {
+                cdp.close();
+                return Ok(json!({ "sessionId": session_id, "challenge": initial, "outcome": "no_challenge", "attempts": 0 }));
+            }
+            let origin = initial["origin"].clone();
+            let challenge_type = initial["type"].clone();
+            let auto_started = Instant::now();
+            let mut resolved = false;
+            while auto_started.elapsed() < Duration::from_millis(auto_pass_ms) {
+                thread::sleep(Duration::from_millis(100));
+                let check = detect_challenge(&mut cdp, &page_session)?;
+                if check["detected"].as_bool() != Some(true) {
+                    resolved = true;
+                    break;
+                }
+            }
+            if resolved {
+                cdp.close();
+                let event = record_challenge_event(
+                    state,
+                    &session_id,
+                    json!({
+                        "id": new_challenge_event_id(),
+                        "type": challenge_type,
+                        "origin": origin,
+                        "strategy": "real_browser_auto_pass",
+                        "outcome": "auto_passed",
+                        "attempts": 0,
+                        "timestamp": now_rfc3339(),
+                    }),
+                )?;
+                return Ok(json!({
+                    "sessionId": session_id,
+                    "challenge": initial,
+                    "outcome": "auto_passed",
+                    "strategy": "real_browser_auto_pass",
+                    "attempts": 0,
+                    "event": event,
+                }));
+            }
+            let mut attempts = 0u64;
+            for attempt in 1..=max_attempts {
+                attempts = attempt;
+                if let Some(expression) = agent_eval {
+                    let _ = cdp.evaluate(&page_session, expression);
+                }
+                thread::sleep(Duration::from_millis(150));
+                let check = detect_challenge(&mut cdp, &page_session)?;
+                if check["detected"].as_bool() != Some(true) {
+                    cdp.close();
+                    let event = record_challenge_event(
+                        state,
+                        &session_id,
+                        json!({
+                            "id": new_challenge_event_id(),
+                            "type": challenge_type,
+                            "origin": origin,
+                            "strategy": "bounded_agent_attempt",
+                            "outcome": "agent_resolved",
+                            "attempts": attempts,
+                            "maxAttempts": max_attempts,
+                            "timestamp": now_rfc3339(),
+                        }),
+                    )?;
+                    return Ok(json!({
+                        "sessionId": session_id,
+                        "challenge": initial,
+                        "outcome": "agent_resolved",
+                        "strategy": "bounded_agent_attempt",
+                        "attempts": attempts,
+                        "event": event,
+                    }));
+                }
+            }
+            cdp.close();
+            let handoff = match start_handoff(state, profile, handoff_mode, handoff_timeout_ms) {
+                Ok(handoff) => handoff,
+                Err(err) => {
+                    let event = record_challenge_event(
+                        state,
+                        &session_id,
+                        json!({
+                            "id": new_challenge_event_id(),
+                            "type": challenge_type,
+                            "origin": origin,
+                            "strategy": "human_handoff",
+                            "outcome": "handoff_failed",
+                            "attempts": attempts,
+                            "maxAttempts": max_attempts,
+                            "timestamp": now_rfc3339(),
+                        }),
+                    )?;
+                    return Err(LensError::new(
+                        err.code,
+                        format!("Challenge requires human handoff but handoff could not start: {}", err.message),
+                        err.exit_code,
+                    )
+                    .with_details(json!({ "challenge": initial, "attempts": attempts, "event": event })));
+                }
+            };
+            let event = record_challenge_event(
+                state,
+                &session_id,
+                json!({
+                    "id": new_challenge_event_id(),
+                    "type": challenge_type,
+                    "origin": origin,
+                    "strategy": "human_handoff",
+                    "outcome": "handoff_started",
+                    "attempts": attempts,
+                    "maxAttempts": max_attempts,
+                    "handoffId": handoff["handoffId"],
+                    "timestamp": now_rfc3339(),
+                }),
+            )?;
+            Ok(json!({
+                "sessionId": session_id,
+                "challenge": initial,
+                "outcome": "handoff_started",
+                "strategy": "human_handoff",
+                "attempts": attempts,
+                "maxAttempts": max_attempts,
+                "handoff": handoff,
+                "handoffId": handoff["handoffId"],
+                "event": event,
+            }))
         }
         "plugin.load" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
@@ -2677,6 +2924,32 @@ fn handle_method(
                 "playable": true,
             }))
         }
+        "page.frame" => {
+            let quality = params.get("quality").and_then(Value::as_u64).unwrap_or(60).clamp(20, 100);
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.frame")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let shot = cdp.send(
+                "Page.captureScreenshot",
+                json!({ "format": "jpeg", "quality": quality }),
+                Some(&page_session),
+            )?;
+            let data = shot.get("data").and_then(Value::as_str).unwrap_or("");
+            let title = cdp.evaluate(&page_session, "document.title")?;
+            let url = cdp.evaluate(&page_session, "location.href")?;
+            cdp.close();
+            if data.is_empty() {
+                return Err(LensError::failure("capture_failed", "Frame capture returned no data."));
+            }
+            Ok(json!({
+                "sessionId": session_id,
+                "mime": "image/jpeg",
+                "imageBase64": data,
+                "title": crate::redaction::redact_text(title.as_str().unwrap_or("")),
+                "url": crate::redaction::redact_url(url.as_str().unwrap_or("")),
+                "capturedAt": now_rfc3339(),
+            }))
+        }
         "page.trace" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
             if path.is_empty() {
@@ -2980,75 +3253,68 @@ fn handle_method(
             Ok(json!({ "sessionId": session_id, "engine": engine, "value": value }))
         }
         "page.storage.get" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let key = params.get("key").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.storage.get")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let value = crate::page::storage_get(&mut cdp, &page_session, key)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "key": key, "value": value }))
+            Ok(json!({ "sessionId": session_id, "key": key, "value": value }))
         }
         "page.storage.set" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let key = params.get("key").and_then(Value::as_str).unwrap_or("");
             let value = params.get("value").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.storage.set")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::storage_set(&mut cdp, &page_session, key, value)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "key": key, "set": true }))
+            Ok(json!({ "sessionId": session_id, "key": key, "set": true }))
         }
         "page.cookies.get" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.cookies.get")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::cookies_get(&mut cdp, &page_session)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "cookies": result["cookies"] }))
+            Ok(json!({ "sessionId": session_id, "cookies": result["cookies"] }))
         }
         "page.cookies.set" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let cookie = params.get("cookie").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.cookies.set")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::cookies_set(&mut cdp, &page_session, cookie)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "cookies": result["cookies"] }))
+            Ok(json!({ "sessionId": session_id, "cookies": result["cookies"] }))
         }
         "page.wait" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let selector = params.get("selector").and_then(Value::as_str).unwrap_or("");
             let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.wait")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::wait_for_selector(&mut cdp, &page_session, selector, timeout_ms)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "found": result["found"], "selector": selector }))
+            Ok(json!({ "sessionId": session_id, "found": result["found"], "selector": selector }))
         }
         "page.wait-text" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
             let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.wait-text")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::wait_for_text(&mut cdp, &page_session, text, timeout_ms)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "found": result["found"], "text": text }))
+            Ok(json!({ "sessionId": session_id, "found": result["found"], "text": text }))
         }
         "page.network" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.network")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::network_requests(&mut cdp, &page_session)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "requests": result["requests"] }))
+            Ok(json!({ "sessionId": session_id, "requests": result["requests"] }))
         }
         "page.diff" => {
             let path_a = params.get("a").and_then(Value::as_str).unwrap_or("");
@@ -3056,8 +3322,10 @@ fn handle_method(
             crate::page::image_diff(path_a, path_b)
         }
         "tab.list" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, engine) = {
+                let (session_id, endpoint, _target, engine) = active_page_for_target(state, params)?;
+                (session_id, endpoint, engine)
+            };
             let current = {
                 let guard = state.lock().unwrap();
                 guard.active.get(&session_id).and_then(|active| active.page_target_id.clone())
@@ -3079,12 +3347,14 @@ fn handle_method(
                     }
                 }
             }
-            Ok(json!({ "profile": profile, "tabs": tabs }))
+            Ok(json!({ "sessionId": session_id, "engine": engine, "tabs": tabs }))
         }
         "tab.new" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let url = params.get("url").and_then(Value::as_str).unwrap_or("about:blank");
-            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, engine) = {
+                let (session_id, endpoint, _target, engine) = active_page_for_target(state, params)?;
+                (session_id, endpoint, engine)
+            };
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let created = cdp.send("Target.createTarget", json!({ "url": url }), None)?;
             cdp.close();
@@ -3099,15 +3369,17 @@ fn handle_method(
                     active.page_target_id = Some(target_id.clone());
                 }
             }
-            Ok(json!({ "profile": profile, "targetId": target_id, "url": url }))
+            Ok(json!({ "sessionId": session_id, "engine": engine, "targetId": target_id, "url": url }))
         }
         "tab.switch" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let target_id = params.get("targetId").and_then(Value::as_str).unwrap_or("");
             if target_id.is_empty() {
                 return Err(LensError::usage("usage", "tab.switch requires a targetId."));
             }
-            let (session_id, endpoint, _target) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, engine) = {
+                let (session_id, endpoint, _target, engine) = active_page_for_target(state, params)?;
+                (session_id, endpoint, engine)
+            };
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let targets = cdp.send("Target.getTargets", json!({}), None)?;
             cdp.close();
@@ -3131,13 +3403,16 @@ fn handle_method(
                 let mut guard = state.lock().unwrap();
                 if let Some(active) = guard.active.get_mut(&session_id) {
                     active.page_target_id = Some(target_id.to_string());
+                    active.refs = Value::Null;
                 }
             }
-            Ok(json!({ "profile": profile, "targetId": target_id }))
+            Ok(json!({ "sessionId": session_id, "engine": engine, "targetId": target_id, "current": true }))
         }
         "tab.close" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, current) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, engine, current) = {
+                let (session_id, endpoint, target, engine) = active_page_for_target(state, params)?;
+                (session_id, endpoint, engine, target)
+            };
             let target_id = params
                 .get("targetId")
                 .and_then(Value::as_str)
@@ -3161,16 +3436,15 @@ fn handle_method(
                     active.page_target_id = None;
                 }
             }
-            Ok(json!({ "profile": profile, "targetId": target_id, "closed": closed["success"] != false }))
+            Ok(json!({ "sessionId": session_id, "engine": engine, "targetId": target_id, "closed": closed["success"] != false }))
         }
         "page.console" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.console")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::console_messages(&mut cdp, &page_session)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "messages": result["messages"], "errors": result["errors"] }))
+            Ok(json!({ "sessionId": session_id, "messages": result["messages"], "errors": result["errors"] }))
         }
         "browser.handoff" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");

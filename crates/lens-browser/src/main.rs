@@ -1,6 +1,7 @@
 use std::env;
 use std::process::ExitCode;
 
+mod dashboard;
 mod mcp;
 use lens_core::daemon::{connect_daemon, ensure_daemon, run_daemon, run_supervisor};
 use lens_core::setup::{install_engine_version, run_doctor, InstallOptions};
@@ -11,6 +12,7 @@ fn usage() -> &'static str {
     "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP and skills:
   mcp                       Start the MCP server on stdio
   mcp.http [--bind 127.0.0.1] [--port 8765] [--token-file path] [--allow-non-loopback]
+  dashboard [--bind 127.0.0.1] [--port 8766] [--allow-non-loopback]
   skills [--out <path>]     Print/install the versioned agent skill bundle
 
 Global flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
@@ -44,7 +46,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             "--fail-fast" => {
                 value_flags.push(("fail-fast".to_string(), "true".to_string()));
             }
-            "--profile" | "--session" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" | "--out" => {
+            "--profile" | "--session" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" | "--out" | "--max-attempts" | "--agent-eval" | "--auto-pass-ms" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(LensError::usage("usage", format!("Flag {arg} requires a value.")));
                 };
@@ -77,21 +79,73 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
         if let Some(session) = flag("session") {
             let mut map = serde_json::Map::new();
             map.insert("sessionId".to_string(), json!(session));
-            Ok(map)
-        } else if let Some(profile) = flag("profile") {
+            return Ok(map);
+        }
+        if let Some(profile) = flag("profile") {
             let mut map = serde_json::Map::new();
             map.insert("profile".to_string(), json!(profile));
-            Ok(map)
-        } else {
-            Err(LensError::usage(
-                "usage",
-                format!("{command} requires --profile <name> or --session <id>."),
-            ))
+            return Ok(map);
+        }
+        if let Ok(session) = env::var("LENS_SESSION") {
+            if !session.trim().is_empty() {
+                let mut map = serde_json::Map::new();
+                map.insert("sessionId".to_string(), json!(session.trim()));
+                return Ok(map);
+            }
+        }
+        if let Ok(profile) = env::var("LENS_PROFILE") {
+            if !profile.trim().is_empty() {
+                let mut map = serde_json::Map::new();
+                map.insert("profile".to_string(), json!(profile.trim()));
+                return Ok(map);
+            }
+        }
+        let mut client = ensure_daemon()?;
+        let sessions = client
+            .request("session.list", json!({}))?
+            .get("sessions")
+            .and_then(|value| value.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let active: Vec<serde_json::Value> = sessions
+            .into_iter()
+            .filter(|session| session.get("running").and_then(|value| value.as_bool()) == Some(true))
+            .collect();
+        match active.len() {
+            1 => {
+                let id = active[0].get("id").and_then(|value| value.as_str()).unwrap_or("").to_string();
+                let mut map = serde_json::Map::new();
+                map.insert("sessionId".to_string(), json!(id));
+                Ok(map)
+            }
+            0 => Err(LensError::new(
+                "no_active_session",
+                format!("{command} requires --profile <name>, --session <id>, LENS_SESSION, or exactly one active session (none are running)."),
+                EXIT_USAGE,
+            )),
+            _ => {
+                let candidates: Vec<serde_json::Value> = active
+                    .iter()
+                    .map(|session| json!({
+                        "sessionId": session.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                        "profile": session.get("profile").cloned().unwrap_or(serde_json::Value::Null),
+                        "mode": session.get("mode").cloned().unwrap_or(serde_json::Value::Null),
+                        "engine": session.get("engine").cloned().unwrap_or(serde_json::Value::Null),
+                    }))
+                    .collect();
+                Err(LensError::new(
+                    "ambiguous_target",
+                    format!("{command} found {} active sessions; specify --profile, --session, or LENS_SESSION.", candidates.len()),
+                    EXIT_USAGE,
+                )
+                .with_details(json!({ "candidates": candidates })))
+            }
         }
     };
     let profiles = ProfileStore::new();
     let sessions = SessionStore::with_store(lens_core::paths::sessions_root(), profiles.clone());
     match command.as_str() {
+        "version" | "--version" => Ok(json!({ "name": "lens-browser", "version": env!("CARGO_PKG_VERSION") })),
         "profile.create" => {
             let name = require(1, "name")?;
             Ok(json!({ "profile": profiles.create(&name)? }))
@@ -112,7 +166,10 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let record = sessions.create_with_engine(profile, ephemeral, mode, None, flag("engine"))?;
             Ok(json!({ "session": record }))
         }
-        "session.list" => Ok(json!({ "sessions": sessions.list()? })),
+        "session.list" => {
+            let mut client = ensure_daemon()?;
+            client.request("session.list", json!({}))
+        }
         "session.show" => {
             let id = require(1, "id")?;
             sessions.show(&id)
@@ -195,10 +252,10 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
         }
         "page.click" => {
             let reference = require(1, "ref")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.click requires --profile <name>."))?;
+            let mut params = base_target("page.click")?;
+            params.insert("ref".to_string(), json!(reference));
             let mut client = ensure_daemon()?;
-            client.request("page.click", json!({ "profile": profile, "ref": reference }))
+            client.request("page.click", serde_json::Value::Object(params))
         }
         "page.dblclick" => {
             let reference = require(1, "ref")?;
@@ -534,81 +591,120 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.record", serde_json::Value::Object(params))
         }
+        "page.challenge" => {
+            let params = base_target("page.challenge")?;
+            let mut client = ensure_daemon()?;
+            client.request("page.challenge", serde_json::Value::Object(params))
+        }
+        "challenge.events" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "challenge.events requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("challenge.events", json!({ "profile": profile }))
+        }
+        "challenge.handle" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "challenge.handle requires --profile <name>."))?;
+            let mode = flag("mode").unwrap_or("headed");
+            let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(600_000);
+            let max_attempts: u64 = flag("max-attempts").and_then(|value| value.parse().ok()).unwrap_or(2);
+            let auto_pass_ms: u64 = flag("auto-pass-ms").and_then(|value| value.parse().ok()).unwrap_or(800);
+            let mut request = json!({
+                "profile": profile,
+                "mode": mode,
+                "timeoutMs": timeout_ms,
+                "maxAttempts": max_attempts,
+                "autoPassMs": auto_pass_ms,
+            });
+            if let Some(expression) = flag("agent-eval") {
+                request["agentEval"] = json!(expression);
+            }
+            let mut client = ensure_daemon()?;
+            client.request("challenge.handle", request)
+        }
         "page.fill" => {
             let reference = require(1, "ref")?;
             let value = positional.get(2).cloned().unwrap_or_default();
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.fill requires --profile <name>."))?;
+            let mut params = base_target("page.fill")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("value".to_string(), json!(value));
             let mut client = ensure_daemon()?;
-            client.request("page.fill", json!({ "profile": profile, "ref": reference, "value": value }))
+            client.request("page.fill", serde_json::Value::Object(params))
         }
         "page.press" => {
             let key = require(1, "key")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.press requires --profile <name>."))?;
+            let mut params = base_target("page.press")?;
+            params.insert("key".to_string(), json!(key));
             let mut client = ensure_daemon()?;
-            client.request("page.press", json!({ "profile": profile, "key": key }))
+            client.request("page.press", serde_json::Value::Object(params))
         }
         "page.scroll" => {
             let direction = require(1, "direction")?;
             let amount: Option<f64> = positional.get(2).and_then(|value| value.parse().ok());
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.scroll requires --profile <name>."))?;
+            let mut params = base_target("page.scroll")?;
+            params.insert("direction".to_string(), json!(direction));
+            if let Some(amount) = amount {
+                params.insert("amount".to_string(), json!(amount));
+            }
             let mut client = ensure_daemon()?;
-            client.request("page.scroll", json!({ "profile": profile, "direction": direction, "amount": amount }))
+            client.request("page.scroll", serde_json::Value::Object(params))
         }
         "page.hover" => {
             let reference = require(1, "ref")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.hover requires --profile <name>."))?;
+            let mut params = base_target("page.hover")?;
+            params.insert("ref".to_string(), json!(reference));
             let mut client = ensure_daemon()?;
-            client.request("page.hover", json!({ "profile": profile, "ref": reference }))
+            client.request("page.hover", serde_json::Value::Object(params))
         }
         "page.select" => {
             let reference = require(1, "ref")?;
             let value = require(2, "value")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.select requires --profile <name>."))?;
+            let mut params = base_target("page.select")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("value".to_string(), json!(value));
             let mut client = ensure_daemon()?;
-            client.request("page.select", json!({ "profile": profile, "ref": reference, "value": value }))
+            client.request("page.select", serde_json::Value::Object(params))
         }
         "page.check" | "page.uncheck" => {
             let reference = require(1, "ref")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut params = base_target(command)?;
+            params.insert("ref".to_string(), json!(reference));
             let mut client = ensure_daemon()?;
-            client.request(command, json!({ "profile": profile, "ref": reference }))
+            client.request(command, serde_json::Value::Object(params))
         }
         "page.drag" => {
             let from = require(1, "from-ref")?;
             let to = require(2, "to-ref")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.drag requires --profile <name>."))?;
+            let mut params = base_target("page.drag")?;
+            params.insert("from".to_string(), json!(from));
+            params.insert("to".to_string(), json!(to));
             let mut client = ensure_daemon()?;
-            client.request("page.drag", json!({ "profile": profile, "from": from, "to": to }))
+            client.request("page.drag", serde_json::Value::Object(params))
         }
         "page.mouse" => {
             let x: f64 = require(1, "x")?.parse().map_err(|_| LensError::usage("usage", "x must be a number."))?;
             let y: f64 = require(2, "y")?.parse().map_err(|_| LensError::usage("usage", "y must be a number."))?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.mouse requires --profile <name>."))?;
+            let mut params = base_target("page.mouse")?;
+            params.insert("x".to_string(), json!(x));
+            params.insert("y".to_string(), json!(y));
             let mut client = ensure_daemon()?;
-            client.request("page.mouse", json!({ "profile": profile, "x": x, "y": y }))
+            client.request("page.mouse", serde_json::Value::Object(params))
         }
         "page.upload" => {
             let reference = require(1, "ref")?;
             let path = require(2, "file")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.upload requires --profile <name>."))?;
+            let mut params = base_target("page.upload")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("path".to_string(), json!(path));
             let mut client = ensure_daemon()?;
-            client.request("page.upload", json!({ "profile": profile, "ref": reference, "path": path }))
+            client.request("page.upload", serde_json::Value::Object(params))
         }
         "page.screenshot" | "page.pdf" => {
             let path = require(1, "file")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut params = base_target(command)?;
+            params.insert("path".to_string(), json!(path));
             let mut client = ensure_daemon()?;
-            client.request(command, json!({ "profile": profile, "path": path }))
+            client.request(command, serde_json::Value::Object(params))
         }
         "page.eval" => {
             let expression = require(1, "expr")?;
@@ -619,46 +715,46 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
         }
         "page.storage.get" => {
             let key = require(1, "key")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.storage.get requires --profile <name>."))?;
+            let mut params = base_target("page.storage.get")?;
+            params.insert("key".to_string(), json!(key));
             let mut client = ensure_daemon()?;
-            client.request("page.storage.get", json!({ "profile": profile, "key": key }))
+            client.request("page.storage.get", serde_json::Value::Object(params))
         }
         "page.storage.set" => {
             let key = require(1, "key")?;
             let value = require(2, "value")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.storage.set requires --profile <name>."))?;
+            let mut params = base_target("page.storage.set")?;
+            params.insert("key".to_string(), json!(key));
+            params.insert("value".to_string(), json!(value));
             let mut client = ensure_daemon()?;
-            client.request("page.storage.set", json!({ "profile": profile, "key": key, "value": value }))
+            client.request("page.storage.set", serde_json::Value::Object(params))
         }
         "page.cookies.get" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.cookies.get requires --profile <name>."))?;
+            let params = base_target("page.cookies.get")?;
             let mut client = ensure_daemon()?;
-            client.request("page.cookies.get", json!({ "profile": profile }))
+            client.request("page.cookies.get", serde_json::Value::Object(params))
         }
         "page.cookies.set" => {
             let cookie = require(1, "cookie")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.cookies.set requires --profile <name>."))?;
+            let mut params = base_target("page.cookies.set")?;
+            params.insert("cookie".to_string(), json!(cookie));
             let mut client = ensure_daemon()?;
-            client.request("page.cookies.set", json!({ "profile": profile, "cookie": cookie }))
+            client.request("page.cookies.set", serde_json::Value::Object(params))
         }
         "page.wait" | "page.wait-text" => {
             let target = require(1, if command == "page.wait" { "selector" } else { "text" })?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", format!("{command} requires --profile <name>.")))?;
+            let mut params = base_target(command)?;
             let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(5000);
-            let mut client = ensure_daemon()?;
             let key = if command == "page.wait" { "selector" } else { "text" };
-            client.request(command, json!({ "profile": profile, key: target, "timeoutMs": timeout_ms }))
+            params.insert(key.to_string(), json!(target));
+            params.insert("timeoutMs".to_string(), json!(timeout_ms));
+            let mut client = ensure_daemon()?;
+            client.request(command, serde_json::Value::Object(params))
         }
         "page.network" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.network requires --profile <name>."))?;
+            let params = base_target("page.network")?;
             let mut client = ensure_daemon()?;
-            client.request("page.network", json!({ "profile": profile }))
+            client.request("page.network", serde_json::Value::Object(params))
         }
         "page.diff" => {
             let a = require(1, "file-a")?;
@@ -667,37 +763,37 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             client.request("page.diff", json!({ "a": a, "b": b }))
         }
         "page.console" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.console requires --profile <name>."))?;
+            let params = base_target("page.console")?;
             let mut client = ensure_daemon()?;
-            client.request("page.console", json!({ "profile": profile }))
+            client.request("page.console", serde_json::Value::Object(params))
         }
         "tab.list" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "tab.list requires --profile <name>."))?;
+            let params = base_target("tab.list")?;
             let mut client = ensure_daemon()?;
-            client.request("tab.list", json!({ "profile": profile }))
+            client.request("tab.list", serde_json::Value::Object(params))
         }
         "tab.new" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "tab.new requires --profile <name>."))?;
             let url = positional.get(1).cloned().unwrap_or_else(|| "about:blank".to_string());
+            let mut params = base_target("tab.new")?;
+            params.insert("url".to_string(), json!(url));
             let mut client = ensure_daemon()?;
-            client.request("tab.new", json!({ "profile": profile, "url": url }))
+            client.request("tab.new", serde_json::Value::Object(params))
         }
         "tab.switch" => {
             let target_id = require(1, "targetId")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "tab.switch requires --profile <name>."))?;
+            let mut params = base_target("tab.switch")?;
+            params.insert("targetId".to_string(), json!(target_id));
             let mut client = ensure_daemon()?;
-            client.request("tab.switch", json!({ "profile": profile, "targetId": target_id }))
+            client.request("tab.switch", serde_json::Value::Object(params))
         }
         "tab.close" => {
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "tab.close requires --profile <name>."))?;
             let target_id = positional.get(1).cloned();
+            let mut params = base_target("tab.close")?;
+            if let Some(target_id) = target_id {
+                params.insert("targetId".to_string(), json!(target_id));
+            }
             let mut client = ensure_daemon()?;
-            client.request("tab.close", json!({ "profile": profile, "targetId": target_id }))
+            client.request("tab.close", serde_json::Value::Object(params))
         }
         "page.get" => {
             let what = require(1, "what")?;
@@ -708,10 +804,10 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
         }
         "page.find" => {
             let query = require(1, "query")?;
-            let profile = flag("profile")
-                .ok_or_else(|| LensError::usage("usage", "page.find requires --profile <name>."))?;
+            let mut params = base_target("page.find")?;
+            params.insert("query".to_string(), json!(query));
             let mut client = ensure_daemon()?;
-            client.request("page.find", json!({ "profile": profile, "query": query }))
+            client.request("page.find", serde_json::Value::Object(params))
         }
         "browser.start" => {
             let profile = flag("profile")
@@ -843,6 +939,33 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("__supervisor") {
         return ExitCode::from(run_supervisor().clamp(0, 255) as u8);
     }
+    if matches!(args.first().map(String::as_str), Some("dashboard") | Some("mcp.http") | Some("mcp"))
+        && args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) == Some("dashboard") {
+        return match dashboard::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": false,
+                        "error": {
+                            "code": err.code,
+                            "message": err.message,
+                            "exitCode": err.exit_code,
+                            "details": err.details,
+                        }
+                    })
+                );
+                eprintln!("{}", err.message);
+                ExitCode::from(err.exit_code.clamp(1, 255) as u8)
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("mcp.http") {
         return match mcp::run_http(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -878,6 +1001,10 @@ fn main() -> ExitCode {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("{}", json!({ "ok": true, "name": "lens-browser", "version": env!("CARGO_PKG_VERSION") }));
+        return ExitCode::SUCCESS;
+    }
     match run(&args) {
         Ok(value) => {
             if let Some(help) = value.get("help").and_then(|item| item.as_str()) {
@@ -904,7 +1031,11 @@ fn main() -> ExitCode {
                 "{}",
                 serde_json::to_string(&json!({
                     "ok": false,
-                    "error": { "code": err.code, "message": err.message }
+                    "error": {
+                        "code": err.code,
+                        "message": err.message,
+                        "details": err.details,
+                    }
                 }))
                 .unwrap_or_default()
             );

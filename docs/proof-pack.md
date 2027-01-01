@@ -1,0 +1,92 @@
+# Lens Browser Proof Pack (M0–M2 state)
+
+Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI runs the same suite on `ubuntu-latest`, `macos-latest`, and `windows-latest` with Node 22. Re-run commands from the repo root; browser-dependent tests skip cleanly when Chromium is absent.
+
+## Suite results
+
+| Check | Command | Result |
+|---|---|---|
+| Rust workspace | `cargo test --workspace` | all tests pass (see per-crate suites below) |
+| Legacy JS oracle | `npm test` | 95/95 pass |
+| CI matrix | GitHub Actions `.github/workflows/ci.yml` | green on ubuntu/macOS/windows for runtime/engine/adapters/MCP/plugins/dashboard/challenge commits |
+
+Per-crate Rust suites (counts from latest local run):
+- `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 14, `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 44 tests.
+- `lens-browser` integration: 25 test binaries covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
+- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `dom` 5, `http` 11, `isolation` 8 — 28 tests.
+
+## Gate G1 — lite corpus vs Chromium baseline
+
+Reproduce:
+
+```bash
+cargo test -p lens-lite --test conformance
+LENS_BENCH_LITE_OUT=$PWD/benchmarks/lite-baseline.json cargo test -p lens-lite --test corpus
+cat benchmarks/lite-baseline.json
+```
+
+Captured results (`benchmarks/lite-baseline.json`, Chromium parity verified `true`):
+- Text, links, and forms extraction match Chromium headless on `static.html` and `static-form.html`; both static corpus pages carry expected tokens.
+- Concurrency 4: lite wall p50 ≈ 19.97 ms, p95 ≈ 20.03 ms, max ≈ 20.03 ms; per-page RSS p50 ≈ 8.62 MB; pool RSS ≈ 40.27 MB.
+- Chromium baseline medians (`benchmarks/chromium-headless-baseline.json`): wall 590.08 ms, RSS 717.28 MB, CPU 565 ms.
+- G1 thresholds: lite RSS p50 ≤ 25% Chromium → 1.20% (pass); lite wall p50 ≤ 1.5× Chromium → 0.034× (pass).
+
+## S018/S019/S020 — lite engine contract, HTTP core, extraction
+
+Reproduce: `cargo test -p lens-lite`, `cargo test -p lens-browser --test engine_runtime --test lite_session`.
+- Runtime starts `lens-lite`, completes `Lens.getManifest` handshake (`manifestVersion 1`, engine `lite`, protocol `cdp-subset 0.1`, `devtools-protocol-1.3`), shuts down cleanly with `forced: false`; stdin-EOF watchdog covers runtime crash teardown (`engine_runtime.rs`).
+- Target-lifecycle conformance vectors (`conformance/cdp-target-lifecycle.json`) pass against lite and Chromium; baseline stored at `benchmarks/cdp-target-lifecycle-baseline.json` (lite 27 ms, Chromium 383 ms).
+- HTTP tests cover redirects (relative+absolute chain), cookie round-trip and per-target persistence, gzip/brotli decode, timeout, proxy forwarding, proxy SSRF policy, wire/decompressed caps, SSRF private/metadata IPv4/IPv6/NAT64/IPv4-mapped, and resolver DNS-rebinding rejection.
+- Lite ephemeral `session.create --ephemeral --engine lite` → `session.start` → `page.open/text/inspect/get/eval/find/reload --session` routes through lite; Chromium-only commands return `unsupported_capability` (exit 3).
+
+## S032 — isolation boundary
+
+Reproduce: `cargo test -p lens-lite --test isolation` and `cargo test -p lens-browser --test engine_runtime`.
+- Per-page worker processes: crash-contained (kill worker; sibling survives; dead target reports `worker_crashed`/`resource_limit_exceeded`), timeout kills only hung worker, heap cap aborts oversized parse with `resource_limit_exceeded` and sibling survives, per-worker RSS cap kills over-budget worker, aggregate RSS ceiling kills heavy worker and releases slot, admission rejects overload/queue full/deadline timeout, per-tenant fairness rotates slots, max workers frees on close.
+- Platform primitives: macOS Seatbelt profile + rlimits; Linux seccomp-BPF + RLIMIT_AS/CPU/CORE; Windows Job Object memory/time/active-process + dynamic-code mitigation (CI `windows-latest` green); failure to apply sandbox exits worker (fail closed).
+
+## Chromium command surface (S006, S007, S012–S017, S033)
+
+Reproduce: `cargo test --workspace` (browser tests require Chromium).
+- Sessions/daemon: singleton endpoint, private perms, token/UID checks, idle save/restore, crash cleanup, Windows named pipe ACL; `daemon.rs`, `browser_daemon.rs`, `core.rs`.
+- Handoff (S007): lock stays held across swaps; `--detach`, blocking stderr progress, timeout, cancel, journal recovery after daemon crash; cookies/localStorage survive resume (`handoff.rs`, `handoff_lifecycle.rs`).
+- Read/snapshot (S012): deterministic semantic snapshot with stable refs, stale-ref guidance, semantic locators (role/text/label/CSS/XPath) with unique refs, `page.is` states (`page_commands.rs`, `locators_is.rs`).
+- Interaction (S013): click/dblclick/fill/type/focus/press/keyboard chords/hover/select/check/uncheck/scroll/drag/mouse/upload; actionable `element_hidden`/`element_disabled`/`element_covered`/`element_offscreen` errors (`interaction*.rs`, `interaction_actions.rs`).
+- Capture/media (S014): screenshot/PDF with sensitive-content blackout overlays (screenshot diff verifies redacted secret pixels unchanged), animated GIF recording (`record_video.rs` + LZW round-trip unit test), visual diff, download fixture (`capture_state.rs`, `network_capture_features.rs`).
+- Network/storage (S015): fetch interception block/mock, response/request capture with extra headers, clipboard write/read, pushState, cookies/storage persistence (`network_capture_features.rs`, `capture_state.rs`).
+- Tabs/frames/dialogs/waits (S016): multi-tab, iframe frame-text/frame-eval isolated worlds, dialog accept/dismiss/prompt policy with event capture, selector/text/network waits with timeout (`tabs_console.rs`, `frames_debug_tools.rs`, `wait_network_diff.rs`).
+- Debug/perf (S017): console/errors redaction, trace JSON, CPU profile JSON, vitals, a11y report, overlay highlight, React fiber tree, redaction of all outputs (`frames_debug_tools.rs`).
+- Challenge (S033): Turnstile/reCAPTCHA/hCaptcha/Arkose/Cloudflare interstitial/generic detection with normalized origin (no query secrets), auto-pass path, bounded agent attempt cap, timeout/handoff fallback, persisted redacted events (`challenge.rs`).
+
+## Integrations and UI (S024–S027, S035)
+
+- MCP stdio: initialize/ping/tools/list/tools/call + `lens://skills/lens-browser` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
+- MCP HTTP: loopback default; refuses non-loopback bind; missing/wrong bearer 401/403; agent token authorized only for owned profiles; hostile Host/Origin 403; oversized body 413; request read timeouts; same command implementation as CLI (`mcp_http.rs`).
+- Skills bundle: `skills/lens-browser/SKILL.md`, `lens-browser skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
+- WebMCP: page `navigator.modelContext.provideContext` tools discovered via `webmcp.tools`/`lens_webmcp_list` and called via `webmcp.call`/`lens_webmcp_call`; results redacted (`plugins_webmcp.rs`).
+- Plugins: opt-in load logged; undeclared permission denied; unknown command denied; failing/timing-out plugin contained with clean errors and runtime survives (`plugins_webmcp.rs`).
+- Flows/batch: record/replay reproduces result; fail-fast vs continue tested; batch per-item isolation (no shared cookies), per-item failure reporting, fail-fast stops, URLs redacted (`flows_batch.rs`).
+- Dashboard: loopback-only, Host/Origin checks, CSRF header; lists profiles/sessions mode/engine/state; live frame endpoint reflects navigation; handoff visible and complete action resumes headless (`dashboard.rs`).
+- External/cloud adapters: external CDP smoke against lite, cloud adapter with vault credential and full trust command allowlist (createTarget/navigate), inline credential rejected, plaintext non-loopback rejected, private/metadata/unlisted rejected, read-only scope violation rejected, missing credential rejected, TLS-to-plaintext fails cleanly, credentials absent from config/list (`adapters.rs`).
+
+## S028 security matrices
+
+See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, and test mapping. All named matrices except the lite untrusted-JS fixture (blocked on S021; worker boundary itself is tested) are covered by passing tests listed there.
+
+## S029 docs/CLI contract
+
+- README, CONTEXT, CLI help (`--help` accepted by every command including `mcp`, `mcp.http`, `dashboard`), skill bundle, protocol doc, ADR, threat model, proof pack.
+- Targeting resolution tested: explicit flags > `LENS_SESSION`/`LENS_PROFILE` > single active session > `ambiguous_target` candidates / `no_active_session`; exit codes 0/1/2/3/4; JSON stdout carries `details`; progress on stderr.
+
+## Explicit exceptions (S030 completion rule)
+
+| Story | Status | Owner | Rationale | Completion criterion |
+|---|---|---|---|---|
+| S021 JS execution (V8) + SPA support | not implemented | @Latch | Worker isolation (S032) shipped first; V8 embed ADR recorded (`docs/adr/0001-v8-embedding.md`); V8 build/embedding not yet landed | DOM ownership/lifetime tests; JS+XHR/SPA fixtures render expected text through lite; runaway script/OOM killed in worker without sibling impact; CORS/cookie fixtures |
+| S022 Layout and interaction (lite) | not implemented | @Latch | Depends on S021/DOM model | Computed styles, visibility, hit-test rects, ref click/type on interaction fixtures |
+| S023 Rendering architecture spike (lite screenshots/PDF) | not implemented | @Latch | Depends on layout | Architecture spike + supported CSS corpus; screenshots/PDF on lite |
+| S031 Engine depth (WebGL/media/fidelity/hardening) | not implemented | @Latch | Depends on S023 | WebGL/media fixtures pass on supported platforms; visual parity per corpus page; adversarial fixtures cannot escape worker |
+| S028 threat model review | draft authored | @Latch/@Hawk | Requested independent review from @Hawk and confirmation from Isaac/Godel | Reviewed threat model linked from spec; adversarial results attached |
+| S030 proof pack completion | partial (M0–M2 recorded) | @Hawk/@Latch | Full proof pack waits on S021–S023/S031 + S028 review | All feature-level AC proofs captured; gate report signed |
+| Legacy JS oracle retirement | pending | @Latch | `src/`/`test/` still run in CI during Rust transition | Delete JS modules once Rust parity is confirmed for remaining core tests |
+| Lite recording format | GIF (playable) | @Latch | Pure-Rust encoder avoids external codec dependency | If WebM/MP4 required, add in-process codec and playable-file fixture |
