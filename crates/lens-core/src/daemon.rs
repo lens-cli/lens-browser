@@ -318,6 +318,7 @@ struct DaemonState {
     started_at: String,
     engines: crate::engine_registry::EngineRegistry,
     lite_engine: Option<crate::engine_runtime::StartedEngine>,
+    last_handoff: Option<Value>,
 }
 
 fn read_line(stream: &mut dyn ReadWrite, buffer: &mut Vec<u8>) -> std::io::Result<Option<String>> {
@@ -591,6 +592,16 @@ fn handle_start(
             None => record.mode.clone(),
         };
         if let Some(existing) = guard.active.get(session_id) {
+            if let Some(handoff) = &existing.handoff {
+                return Err(LensError::failure(
+                    "handoff_in_progress",
+                    format!(
+                        "Session \"{session_id}\" is in human handoff state \"{}\"; complete or cancel it before starting.",
+                        handoff.get("state").and_then(Value::as_str).unwrap_or("unknown")
+                    ),
+                )
+                .with_details(handoff.clone()));
+            }
             if existing.mode != chosen {
                 return Err(LensError::failure(
                     "session_mode_conflict",
@@ -630,6 +641,9 @@ fn handle_start(
     let profile_name = record.profile.clone();
     if record.engine.as_deref() == Some("lite") {
         return start_lite_session(state, session_id, &chosen);
+    }
+    if let Some(profile_name) = &profile_name {
+        recover_handoff_journal(state, profile_name)?;
     }
     let browser_config = if let Some(chrome_dir) = &chrome_dir {
         let binary = crate::setup::find_chromium_binary().ok_or_else(|| {
@@ -970,12 +984,17 @@ fn swap_browser_mode(
         }
     }
     let new_endpoint = crate::browser::read_devtools_endpoint(&chrome_dir, 15_000)?;
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    let new_child_pid = read_child_pid(&profile_dir);
     {
         let mut guard = state.lock().unwrap();
         if let Some(active) = guard.active.get_mut(session_id) {
             active.cdp_endpoint = Some(new_endpoint.clone());
             active.mode = target_mode.to_string();
-            active.child_pid = None;
+            active.child_pid = new_child_pid;
             active.page_target_id = None;
             active.refs = Value::Null;
             active.last_activity = epoch_ms();
@@ -984,76 +1003,282 @@ fn swap_browser_mode(
     Ok(new_endpoint)
 }
 
+fn write_journal(profile_dir: &std::path::Path, journal: &Value) -> Result<(), LensError> {
+    write_json_atomic(&profile_dir.join("handoff.json"), journal)
+}
+
+fn set_active_handoff(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    journal: &Value,
+) -> Result<(), LensError> {
+    let profile = journal.get("profile").and_then(Value::as_str).unwrap_or("");
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    write_journal(&profile_dir, journal)?;
+    let mut guard = state.lock().unwrap();
+    let checkpoint = guard
+        .active
+        .get(session_id)
+        .and_then(|active| active.state.clone());
+    if let Some(value) = checkpoint {
+        let _ = guard.sessions.save_state(session_id, &value);
+    }
+    if let Some(active) = guard.active.get_mut(session_id) {
+        active.handoff = Some(journal.clone());
+        active.last_activity = epoch_ms();
+    }
+    Ok(())
+}
+
+fn new_handoff_id() -> String {
+    let bytes: [u8; 8] = rand::random();
+    format!("h_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+}
+
 fn start_handoff(
     state: &Arc<Mutex<DaemonState>>,
     profile: &str,
     target_mode: &str,
+    timeout_ms: u64,
 ) -> Result<Value, LensError> {
     if target_mode != "headed" && target_mode != "headless" {
         return Err(LensError::usage("invalid_mode", "Mode must be \"headed\" or \"headless\"."));
     }
     let session_id = active_browser_session(state, profile)?;
-    let endpoint = swap_browser_mode(state, &session_id, profile, target_mode)?;
+    let already = {
+        let guard = state.lock().unwrap();
+        guard
+            .active
+            .get(&session_id)
+            .and_then(|active| active.handoff.clone())
+    };
+    if let Some(handoff) = already {
+        return Err(LensError::failure(
+            "handoff_in_progress",
+            format!(
+                "A handoff is already active for profile \"{profile}\" in state \"{}\".",
+                handoff.get("state").and_then(Value::as_str).unwrap_or("unknown")
+            ),
+        )
+        .with_details(handoff));
+    }
+    let handoff_id = new_handoff_id();
     let started_at = now_rfc3339();
-    let journal = json!({
+    let expires_at_ms = epoch_ms() + timeout_ms;
+    let base = json!({
         "schemaVersion": 1,
-        "state": if target_mode == "headed" { "headed" } else { "human_phase" },
+        "handoffId": handoff_id,
         "profile": profile,
         "sessionId": session_id,
         "mode": target_mode,
         "startedAt": started_at,
+        "updatedAt": started_at,
+        "timeoutMs": timeout_ms,
+        "expiresAtMs": expires_at_ms,
+        "state": "stopping",
     });
+    set_active_handoff(state, &session_id, &base)?;
+    let mut starting = base.clone();
+    starting["state"] = json!("starting_headed");
+    starting["updatedAt"] = json!(now_rfc3339());
+    set_active_handoff(state, &session_id, &starting)?;
+    let endpoint = match swap_browser_mode(state, &session_id, profile, target_mode) {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            let mut failed = starting.clone();
+            failed["state"] = json!("handoff_failed");
+            failed["updatedAt"] = json!(now_rfc3339());
+            failed["error"] = json!(err.message);
+            let _ = set_active_handoff(state, &session_id, &failed);
+            let _ = stop_session(state, &session_id, true);
+            return Err(err);
+        }
+    };
+    let mut running = starting.clone();
+    running["state"] = json!("running_headed");
+    running["updatedAt"] = json!(now_rfc3339());
+    set_active_handoff(state, &session_id, &running)?;
+    let monitor_state = state.clone();
+    let monitor_session = session_id.clone();
+    let monitor_profile = profile.to_string();
+    let monitor_id = handoff_id.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(50));
+        let next = {
+            let guard = monitor_state.lock().unwrap();
+            let active = guard.active.get(&monitor_session);
+            let current = active.and_then(|item| item.handoff.as_ref());
+            match current {
+                Some(handoff)
+                    if handoff.get("handoffId").and_then(Value::as_str) == Some(monitor_id.as_str())
+                        && handoff.get("state").and_then(Value::as_str) == Some("running_headed") =>
+                {
+                    handoff.get("expiresAtMs").and_then(Value::as_u64)
+                }
+                _ => return,
+            }
+        };
+        let Some(expires_at_ms) = next else { return };
+        if epoch_ms() >= expires_at_ms {
+            let _ = expire_handoff(&monitor_state, &monitor_session, &monitor_profile, &monitor_id);
+            return;
+        }
+    });
+    Ok(json!({
+        "profile": profile,
+        "handoff": true,
+        "handoffId": handoff_id,
+        "state": "running_headed",
+        "mode": target_mode,
+        "cdpEndpoint": endpoint,
+        "startedAt": started_at,
+        "expiresAtMs": expires_at_ms,
+        "timeoutMs": timeout_ms,
+    }))
+}
+
+fn finalize_handoff_stop(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    profile: &str,
+    journal: Value,
+    terminal_state: &str,
+) -> Result<Value, LensError> {
+    let _ = stop_session(state, session_id, true);
+    let updated_at = now_rfc3339();
+    let mut final_journal = journal;
+    final_journal["state"] = json!(terminal_state);
+    final_journal["updatedAt"] = json!(updated_at);
     let profile_dir = {
         let guard = state.lock().unwrap();
         guard.profiles.dir_for(profile)?
     };
-    write_json_atomic(&profile_dir.join("handoff.json"), &journal)?;
-    {
-        let mut guard = state.lock().unwrap();
-        if let Some(active) = guard.active.get_mut(&session_id) {
-            active.handoff = Some(journal);
+    write_journal(&profile_dir, &final_journal)?;
+    let mut guard = state.lock().unwrap();
+    guard.last_handoff = Some(final_journal.clone());
+    Ok(final_journal)
+}
+
+fn expire_handoff(
+    state: &Arc<Mutex<DaemonState>>,
+    session_id: &str,
+    profile: &str,
+    handoff_id: &str,
+) -> Result<Value, LensError> {
+    let journal = {
+        let guard = state.lock().unwrap();
+        let current = guard
+            .active
+            .get(session_id)
+            .and_then(|active| active.handoff.clone());
+        match current {
+            Some(value)
+                if value.get("handoffId").and_then(Value::as_str) == Some(handoff_id)
+                    && value.get("state").and_then(Value::as_str) == Some("running_headed") =>
+            {
+                value
+            }
+            _ => return Ok(json!({ "profile": profile, "handoff": false, "state": "not_active" })),
         }
+    };
+    finalize_handoff_stop(state, session_id, profile, journal, "handoff_timeout")
+}
+
+fn cancel_handoff(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Value, LensError> {
+    let session_id = find_profile_session_id(state, profile)?
+        .ok_or_else(|| LensError::failure("handoff_not_active", "No active session for this profile."))?;
+    let journal = {
+        let guard = state.lock().unwrap();
+        let active = guard
+            .active
+            .get(&session_id)
+            .ok_or_else(|| LensError::failure("handoff_not_active", "Profile browser is not running."))?;
+        active.handoff.clone().ok_or_else(|| {
+            LensError::failure("handoff_not_active", "No handoff is active for this profile.")
+        })?
+    };
+    let handoff_state = journal.get("state").and_then(Value::as_str).unwrap_or("");
+    if handoff_state != "running_headed" && handoff_state != "starting_headed" && handoff_state != "stopping" {
+        return Err(LensError::failure(
+            "handoff_not_active",
+            format!("Handoff is already in terminal state \"{handoff_state}\"."),
+        ));
     }
+    let final_journal = finalize_handoff_stop(state, &session_id, profile, journal, "handoff_cancelled")?;
     Ok(json!({
         "profile": profile,
-        "handoff": true,
-        "mode": target_mode,
-        "cdpEndpoint": endpoint,
-        "startedAt": started_at,
+        "handoffId": final_journal["handoffId"],
+        "handoff": false,
+        "state": "handoff_cancelled",
+        "stopped": true,
+        "journal": final_journal,
     }))
 }
 
 fn complete_handoff(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Value, LensError> {
     let session_id = active_browser_session(state, profile)?;
-    let in_handoff = {
+    let journal = {
         let guard = state.lock().unwrap();
-        guard
+        let handoff = guard
             .active
             .get(&session_id)
-            .and_then(|active| active.handoff.as_ref())
-            .is_some()
+            .and_then(|active| active.handoff.clone())
+            .ok_or_else(|| LensError::failure("handoff_not_active", "No handoff is active for this profile."))?;
+        let state_name = handoff.get("state").and_then(Value::as_str).unwrap_or("");
+        if state_name != "running_headed" {
+            return Err(LensError::failure(
+                "handoff_not_active",
+                format!("Handoff is in state \"{state_name}\"; only running_headed can complete."),
+            ));
+        }
+        handoff
     };
-    if !in_handoff {
-        return Err(LensError::failure(
-            "handoff_not_active",
-            "No handoff is active for this profile.",
-        ));
-    }
-    let endpoint = swap_browser_mode(state, &session_id, profile, "headless")?;
+    let mut resuming = journal.clone();
+    resuming["state"] = json!("resuming");
+    resuming["updatedAt"] = json!(now_rfc3339());
+    set_active_handoff(state, &session_id, &resuming)?;
+    let endpoint = match swap_browser_mode(state, &session_id, profile, "headless") {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            let mut failed = resuming.clone();
+            failed["state"] = json!("handoff_failed");
+            failed["error"] = json!(err.message);
+            let _ = set_active_handoff(state, &session_id, &failed);
+            return Err(err);
+        }
+    };
     let profile_dir = {
         let guard = state.lock().unwrap();
         guard.profiles.dir_for(profile)?
     };
     let _ = remove_path(&profile_dir.join("handoff.json"));
+    let completed = json!({
+        "schemaVersion": 1,
+        "handoffId": journal["handoffId"],
+        "profile": profile,
+        "sessionId": session_id,
+        "mode": "headless",
+        "state": "completed",
+        "updatedAt": now_rfc3339(),
+        "cdpEndpoint": endpoint,
+    });
     {
         let mut guard = state.lock().unwrap();
         if let Some(active) = guard.active.get_mut(&session_id) {
             active.handoff = None;
+            active.last_activity = epoch_ms();
         }
+        guard.last_handoff = Some(completed.clone());
     }
     Ok(json!({
         "profile": profile,
+        "handoff": true,
+        "handoffId": completed["handoffId"],
         "resumed": true,
+        "state": "completed",
         "mode": "headless",
         "cdpEndpoint": endpoint,
     }))
@@ -1061,14 +1286,88 @@ fn complete_handoff(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Va
 
 fn handoff_status(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<Value, LensError> {
     let session_id = find_profile_session_id(state, profile)?;
-    let handoff = session_id.and_then(|id| {
+    let active_handoff = session_id.and_then(|id| {
         let guard = state.lock().unwrap();
         guard.active.get(&id).and_then(|active| active.handoff.clone())
     });
-    match handoff {
-        Some(value) => Ok(json!({ "profile": profile, "handoff": true, "state": value })),
+    if let Some(value) = active_handoff {
+        return Ok(json!({ "profile": profile, "handoff": true, "state": value }));
+    }
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    if let Some(journal) = read_json_if_exists::<Value>(&profile_dir.join("handoff.json"))? {
+        let terminal = matches!(
+            journal.get("state").and_then(Value::as_str),
+            Some("handoff_timeout") | Some("handoff_cancelled")
+        );
+        return Ok(json!({
+            "profile": profile,
+            "handoff": !terminal,
+            "state": journal,
+            "terminal": terminal,
+            "recoverable": terminal,
+        }));
+    }
+    let last = {
+        let guard = state.lock().unwrap();
+        guard
+            .last_handoff
+            .clone()
+            .filter(|value| value.get("profile").and_then(Value::as_str) == Some(profile))
+    };
+    match last {
+        Some(value) => Ok(json!({ "profile": profile, "handoff": false, "state": value })),
         None => Ok(json!({ "profile": profile, "handoff": false, "state": Value::Null })),
     }
+}
+
+fn recover_handoff_journal(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Result<(), LensError> {
+    let profile_dir = {
+        let guard = state.lock().unwrap();
+        guard.profiles.dir_for(profile)?
+    };
+    let journal_path = profile_dir.join("handoff.json");
+    let Some(journal) = read_json_if_exists::<Value>(&journal_path)? else {
+        return Ok(());
+    };
+    let state_name = journal
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let recovery_lock = crate::profile_lock::ProfileLock::acquire(
+        &profile_dir,
+        json!({ "pid": std::process::id(), "recovery": true, "profile": profile }),
+    );
+    match recovery_lock {
+        Ok(lock) => {
+            drop(lock);
+        }
+        Err(err) => {
+            return Err(LensError::failure(
+                "handoff_recovery_blocked",
+                format!(
+                    "Cannot recover profile \"{profile}\" from handoff journal state \"{state_name}\": previous browser lock is still held ({}).",
+                    err.message
+                ),
+            )
+            .with_details(json!({ "state": state_name, "journal": journal })));
+        }
+    }
+    let _ = remove_path(&journal_path);
+    let recovered = json!({
+        "schemaVersion": 1,
+        "handoffId": journal["handoffId"],
+        "profile": profile,
+        "state": "recovered",
+        "previousState": state_name,
+        "updatedAt": now_rfc3339(),
+    });
+    let mut guard = state.lock().unwrap();
+    guard.last_handoff = Some(recovered);
+    Ok(())
 }
 
 fn handle_method(
@@ -1601,7 +1900,12 @@ fn handle_method(
         "browser.handoff" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let mode = params.get("mode").and_then(Value::as_str).unwrap_or("headed");
-            start_handoff(state, profile, mode)
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(600_000);
+            start_handoff(state, profile, mode, timeout_ms)
+        }
+        "handoff.cancel" => {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
+            cancel_handoff(state, profile)
         }
         "handoff.complete" => {
             let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
@@ -1885,6 +2189,7 @@ pub fn run_daemon() -> Result<(), LensError> {
         started_at,
         engines: crate::engine_registry::EngineRegistry::new(),
         lite_engine: None,
+        last_handoff: None,
     }));
 
     {
@@ -1958,6 +2263,18 @@ pub fn run_daemon() -> Result<(), LensError> {
     Ok(())
 }
 
+fn record_child_pid(lock_dir: &std::path::Path, pid: u32) {
+    let _ = write_json_atomic(
+        &lock_dir.join("child.pid"),
+        &json!({ "pid": pid, "recordedAt": now_rfc3339() }),
+    );
+}
+
+fn read_child_pid(lock_dir: &std::path::Path) -> Option<u32> {
+    let value = read_json_if_exists::<Value>(&lock_dir.join("child.pid")).ok()??;
+    value.get("pid").and_then(Value::as_u64).map(|value| value as u32)
+}
+
 pub fn run_supervisor() -> i32 {
     let config_text = std::env::var("LENS_SUPERVISOR_CONFIG").unwrap_or_else(|_| "{}".to_string());
     let config: Value = serde_json::from_str(&config_text).unwrap_or_else(|_| json!({}));
@@ -2015,6 +2332,7 @@ pub fn run_supervisor() -> i32 {
             return 1;
         }
     };
+    record_child_pid(&lock_dir, child.id());
     println!(
         "{}",
         json!({"type": "ready", "pid": std::process::id(), "childPid": child.id()})
@@ -2040,7 +2358,10 @@ pub fn run_supervisor() -> i32 {
                         let _ = child.kill();
                         let _ = child.wait();
                         match spawn_child(&args) {
-                            Ok(new_child) => child = new_child,
+                            Ok(new_child) => {
+                                record_child_pid(&lock_dir, new_child.id());
+                                child = new_child;
+                            }
                             Err(_) => {
                                 // Leave no stale child; a failed swap keeps the lock owned.
                                 child = Command::new(std::env::current_exe().unwrap_or_else(|_| "false".into()))
@@ -2062,6 +2383,7 @@ pub fn run_supervisor() -> i32 {
     }
     let _ = child.kill();
     let _ = child.wait();
+    let _ = remove_path(&lock_dir.join("child.pid"));
     drop(_lock);
     0
 }

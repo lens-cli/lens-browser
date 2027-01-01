@@ -88,10 +88,12 @@ fn handoff_swaps_browser_keeps_lock_and_preserves_profile_state() {
     let (_, stored) = run_cli(&root, &["page.eval", "localStorage.getItem('handoff-test')", "--profile", "work", "--json"]);
     assert_eq!(stored["value"], "kept");
 
-    let (code, handoff) = run_cli(&root, &["browser.handoff", "--profile", "work", "--mode", "headless", "--json"]);
+    let (code, handoff) = run_cli(&root, &["browser.handoff", "--profile", "work", "--mode", "headless", "--detach", "--json"]);
     assert_eq!(code, 0, "handoff failed: {handoff}");
     assert_eq!(handoff["handoff"], true);
     assert_eq!(handoff["mode"], "headless");
+    assert_eq!(handoff["state"], "running_headed");
+    assert!(handoff["handoffId"].as_str().unwrap().starts_with("h_"));
     assert!(handoff["cdpEndpoint"].as_str().unwrap().starts_with("ws://"));
 
     let profiles = ProfileStore::with_roots(root.join("profiles"), root.join("vault"));
@@ -119,7 +121,7 @@ fn handoff_swaps_browser_keeps_lock_and_preserves_profile_state() {
     assert!(cookie["value"].as_str().unwrap_or("").contains("sid=abc"), "cookie lost across handoff: {cookie}");
 
     let _ = run_cli(&root, &["browser.stop", "--profile", "work", "--json"]);
-    let (_, error) = run_cli(&root, &["browser.handoff", "--profile", "work", "--mode", "headless", "--json"]);
+    let (_, error) = run_cli(&root, &["browser.handoff", "--profile", "work", "--mode", "headless", "--detach", "--json"]);
     assert_eq!(error["error"]["code"], "browser_not_running");
     let _ = run_cli(&root, &["daemon.close", "--json"]);
     thread::sleep(Duration::from_millis(100));

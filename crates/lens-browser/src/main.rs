@@ -4,7 +4,7 @@ use std::process::ExitCode;
 mod mcp;
 use lens_core::daemon::{connect_daemon, ensure_daemon, run_daemon, run_supervisor};
 use lens_core::setup::{install_engine_version, run_doctor, InstallOptions};
-use lens_core::{LensError, ProfileStore, SessionStore, EXIT_OK, EXIT_USAGE};
+use lens_core::{LensError, ProfileStore, SessionStore, EXIT_FAILURE, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE};
 use serde_json::json;
 
 fn usage() -> &'static str {
@@ -32,6 +32,9 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             }
             "--allow-private-network" => {
                 value_flags.push(("allow-private-network".to_string(), "true".to_string()));
+            }
+            "--detach" => {
+                value_flags.push(("detach".to_string(), "true".to_string()));
             }
             "--profile" | "--session" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" => {
                 let Some(value) = args.get(i + 1) else {
@@ -365,8 +368,70 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let profile = flag("profile")
                 .ok_or_else(|| LensError::usage("usage", "browser.handoff requires --profile <name>."))?;
             let mode = flag("mode").unwrap_or("headed");
+            let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(600_000);
+            let detached = flag("detach").is_some();
             let mut client = ensure_daemon()?;
-            client.request("browser.handoff", json!({ "profile": profile, "mode": mode }))
+            let started = client.request(
+                "browser.handoff",
+                json!({ "profile": profile, "mode": mode, "timeoutMs": timeout_ms, "detach": detached }),
+            )?;
+            if detached {
+                return Ok(started);
+            }
+            let handoff_id = started["handoffId"].as_str().unwrap_or("").to_string();
+            eprintln!("handoff {handoff_id}: {}", started["state"].as_str().unwrap_or("starting_headed"));
+            let mut last_state = String::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms + 10_000);
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    return Err(LensError::new(
+                        "handoff_timeout",
+                        "Timed out waiting for human handoff completion.",
+                        EXIT_TIMEOUT,
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let status = client.request("handoff.status", json!({ "profile": profile }))?;
+                let state_name = status["state"]["state"].as_str().unwrap_or("").to_string();
+                if !state_name.is_empty() && state_name != last_state {
+                    eprintln!("handoff {handoff_id}: {state_name}");
+                    last_state = state_name.clone();
+                }
+                match state_name.as_str() {
+                    "completed" => {
+                        return Ok(json!({
+                            "profile": profile,
+                            "handoff": true,
+                            "handoffId": handoff_id,
+                            "resumed": true,
+                            "state": "completed",
+                            "mode": "headless",
+                            "cdpEndpoint": status["state"]["cdpEndpoint"],
+                        }));
+                    }
+                    "handoff_timeout" => {
+                        return Err(LensError::new(
+                            "handoff_timeout",
+                            "Human handoff timed out; the headed window was closed and the profile is stopped and recoverable from the journal.",
+                            EXIT_TIMEOUT,
+                        ));
+                    }
+                    "handoff_cancelled" => {
+                        return Err(LensError::new(
+                            "handoff_cancelled",
+                            "Human handoff was cancelled; the headed window was closed and the profile is stopped and recoverable from the journal.",
+                            EXIT_FAILURE,
+                        ));
+                    }
+                    "handoff_failed" => {
+                        return Err(LensError::failure(
+                            "handoff_failed",
+                            status["state"]["error"].as_str().unwrap_or("Handoff failed."),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
         }
         "handoff.complete" => {
             let profile = flag("profile")
@@ -379,6 +444,12 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
                 .ok_or_else(|| LensError::usage("usage", "handoff.status requires --profile <name>."))?;
             let mut client = ensure_daemon()?;
             client.request("handoff.status", json!({ "profile": profile }))
+        }
+        "handoff.cancel" => {
+            let profile = flag("profile")
+                .ok_or_else(|| LensError::usage("usage", "handoff.cancel requires --profile <name>."))?;
+            let mut client = ensure_daemon()?;
+            client.request("handoff.cancel", json!({ "profile": profile }))
         }
         "browser.stop" => {
             let profile = flag("profile")
