@@ -178,6 +178,36 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let mut client = ensure_daemon()?;
             client.request("page.click", json!({ "profile": profile, "ref": reference }))
         }
+        "page.dblclick" => {
+            let reference = require(1, "ref")?;
+            let mut params = base_target("page.dblclick")?;
+            params.insert("ref".to_string(), json!(reference));
+            let mut client = ensure_daemon()?;
+            client.request("page.dblclick", serde_json::Value::Object(params))
+        }
+        "page.type" => {
+            let reference = require(1, "ref")?;
+            let text = positional.get(2).cloned().unwrap_or_default();
+            let mut params = base_target("page.type")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("text".to_string(), json!(text));
+            let mut client = ensure_daemon()?;
+            client.request("page.type", serde_json::Value::Object(params))
+        }
+        "page.focus" => {
+            let reference = require(1, "ref")?;
+            let mut params = base_target("page.focus")?;
+            params.insert("ref".to_string(), json!(reference));
+            let mut client = ensure_daemon()?;
+            client.request("page.focus", serde_json::Value::Object(params))
+        }
+        "page.keyboard" => {
+            let combo = require(1, "combo")?;
+            let mut params = base_target("page.keyboard")?;
+            params.insert("combo".to_string(), json!(combo));
+            let mut client = ensure_daemon()?;
+            client.request("page.keyboard", serde_json::Value::Object(params))
+        }
         "page.fill" => {
             let reference = require(1, "ref")?;
             let value = positional.get(2).cloned().unwrap_or_default();

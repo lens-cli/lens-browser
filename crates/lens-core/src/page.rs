@@ -159,7 +159,26 @@ fn json_string(value: &str) -> String {
 
 fn resolve_element(cdp: &mut CdpClient, session: &str, selector: &str, action: &str) -> Result<Value, LensError> {
     let expr = format!(
-        "(() => {{ const el = document.querySelector({selector}); if (!el) return JSON.stringify({{ok:false, reason:'missing'}}); if (!el.isConnected) return JSON.stringify({{ok:false, reason:'detached'}}); el.scrollIntoView({{block:'center', inline:'center'}}); const r = el.getBoundingClientRect(); if (r.width === 0 && r.height === 0) return JSON.stringify({{ok:false, reason:'hidden'}}); return JSON.stringify({{ok:true, x: r.left + r.width / 2, y: r.top + r.height / 2}}); }})()",
+        r#"(() => {{
+  const el = document.querySelector({selector});
+  if (!el) return JSON.stringify({{ok:false, reason:'missing'}});
+  if (!el.isConnected) return JSON.stringify({{ok:false, reason:'detached'}});
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return JSON.stringify({{ok:false, reason:'hidden'}});
+  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') return JSON.stringify({{ok:false, reason:'disabled'}});
+  el.scrollIntoView({{block:'center', inline:'center'}});
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return JSON.stringify({{ok:false, reason:'hidden'}});
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return JSON.stringify({{ok:false, reason:'offscreen', x, y}});
+  const hit = document.elementFromPoint(x, y);
+  if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {{
+    const covering = hit.tagName.toLowerCase() + (hit.id ? '#' + hit.id : '');
+    return JSON.stringify({{ok:false, reason:'covered', covering}});
+  }}
+  return JSON.stringify({{ok:true, x, y}});
+}})()"#,
         selector = json_string(selector),
     );
     let raw = evaluate_string(cdp, session, &expr)?;
@@ -168,13 +187,33 @@ fn resolve_element(cdp: &mut CdpClient, session: &str, selector: &str, action: &
         return Ok(parsed);
     }
     let reason = parsed.get("reason").and_then(Value::as_str).unwrap_or("missing");
-    let code = if reason == "hidden" { "element_hidden" } else { "stale_ref" };
-    Err(LensError::new(
-        code,
-        format!("Cannot {action}: reference is stale or unavailable ({reason}). Take a fresh page.inspect snapshot."),
-        EXIT_FAILURE,
-    )
-    .with_details(json!({ "selector": selector, "reason": reason })))
+    let (code, message) = match reason {
+        "hidden" => (
+            "element_hidden",
+            format!("Cannot {action}: element is hidden (display:none, visibility:hidden, or zero-sized). Show it before acting."),
+        ),
+        "disabled" => (
+            "element_disabled",
+            format!("Cannot {action}: element is disabled. Wait for it to become enabled or choose another target."),
+        ),
+        "covered" => (
+            "element_covered",
+            format!(
+                "Cannot {action}: element is covered by {} at its click point. Dismiss the overlay or target the covering element.",
+                parsed.get("covering").and_then(Value::as_str).unwrap_or("another element")
+            ),
+        ),
+        "offscreen" => (
+            "element_offscreen",
+            format!("Cannot {action}: element is outside the viewport even after scrollIntoView. Reposition or scroll it into view."),
+        ),
+        _ => (
+            "stale_ref",
+            format!("Cannot {action}: reference is stale or unavailable ({reason}). Take a fresh page.inspect snapshot."),
+        ),
+    };
+    Err(LensError::new(code, message, EXIT_FAILURE)
+        .with_details(json!({ "selector": selector, "reason": reason, "covering": parsed.get("covering") })))
 }
 
 pub fn click_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Result<Value, LensError> {
@@ -198,6 +237,196 @@ pub fn click_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Res
     )?;
     thread::sleep(Duration::from_millis(80));
     Ok(json!({ "clicked": true, "x": x, "y": y }))
+}
+
+pub fn dblclick_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Result<Value, LensError> {
+    let point = resolve_element(cdp, session, selector, "double-click")?;
+    let x = point["x"].as_f64().unwrap_or(0.0);
+    let y = point["y"].as_f64().unwrap_or(0.0);
+    cdp.send("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y }), Some(session))?;
+    for click_count in 1..=2 {
+        cdp.send(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": click_count }),
+            Some(session),
+        )?;
+        cdp.send(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": click_count }),
+            Some(session),
+        )?;
+    }
+    thread::sleep(Duration::from_millis(80));
+    Ok(json!({ "doubleClicked": true, "x": x, "y": y }))
+}
+
+pub fn type_selector(cdp: &mut CdpClient, session: &str, selector: &str, text: &str) -> Result<Value, LensError> {
+    let _ = resolve_element(cdp, session, selector, "type")?;
+    let focus_expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el) return false; el.focus(); return document.activeElement === el; }})()",
+        selector = json_string(selector),
+    );
+    if cdp.evaluate(session, &focus_expr)? != Value::Bool(true) {
+        return Err(LensError::failure("focus_failed", "Could not focus target element for typing."));
+    }
+    cdp.send("Input.insertText", json!({ "text": text }), Some(session))?;
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "typed": text }))
+}
+
+pub fn focus_selector(cdp: &mut CdpClient, session: &str, selector: &str) -> Result<Value, LensError> {
+    let _ = resolve_element(cdp, session, selector, "focus")?;
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({selector}); if (!el) return JSON.stringify({{ok:false}}); el.focus(); return JSON.stringify({{ok: document.activeElement === el, active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName.toLowerCase()) : ''}}); }})()",
+        selector = json_string(selector),
+    );
+    let raw = evaluate_string(cdp, session, &expr)?;
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(LensError::failure("focus_failed", "Element could not receive focus (may be hidden or inert)."));
+    }
+    Ok(json!({ "focused": true, "active": parsed["active"] }))
+}
+
+fn combo_key(key: &str) -> (String, String, i64, Option<String>) {
+    match key {
+        "Enter" => ("Enter".into(), "Enter".into(), 13, Some("\r".into())),
+        "Tab" => ("Tab".into(), "Tab".into(), 9, None),
+        "Escape" | "Esc" => ("Escape".into(), "Escape".into(), 27, None),
+        "Backspace" => ("Backspace".into(), "Backspace".into(), 8, None),
+        "Delete" => ("Delete".into(), "Delete".into(), 46, None),
+        "ArrowUp" => ("ArrowUp".into(), "ArrowUp".into(), 38, None),
+        "ArrowDown" => ("ArrowDown".into(), "ArrowDown".into(), 40, None),
+        "ArrowLeft" => ("ArrowLeft".into(), "ArrowLeft".into(), 37, None),
+        "ArrowRight" => ("ArrowRight".into(), "ArrowRight".into(), 39, None),
+        "Space" | " " => (" ".into(), "Space".into(), 32, Some(" ".into())),
+        other if other.chars().count() == 1 => {
+            let ch = other.chars().next().unwrap();
+            if ch.is_ascii_alphabetic() {
+                let upper = ch.to_ascii_uppercase();
+                (ch.to_string(), format!("Key{upper}"), upper as i64, Some(ch.to_string()))
+            } else if ch.is_ascii_digit() {
+                (ch.to_string(), format!("Digit{ch}"), ch as i64, Some(ch.to_string()))
+            } else {
+                (other.to_string(), "Unidentified".into(), 0, Some(other.to_string()))
+            }
+        }
+        other => (other.to_string(), other.to_string(), 0, None),
+    }
+}
+
+pub fn keyboard_combo(cdp: &mut CdpClient, session: &str, combo: &str) -> Result<Value, LensError> {
+    let parts: Vec<String> = combo
+        .split('+')
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(LensError::usage("usage", "keyboard requires a key or chord such as Control+A."));
+    }
+    let mut modifiers = 0u32;
+    let mut modifier_keys: Vec<(String, String, i64)> = Vec::new();
+    let mut main_key = String::new();
+    for part in &parts {
+        match part.to_lowercase().as_str() {
+            "alt" | "option" => {
+                modifiers |= 1;
+                modifier_keys.push(("Alt".into(), "AltLeft".into(), 18));
+                main_key.clear();
+            }
+            "control" | "ctrl" => {
+                modifiers |= 2;
+                modifier_keys.push(("Control".into(), "ControlLeft".into(), 17));
+                main_key.clear();
+            }
+            "meta" | "cmd" | "command" | "super" => {
+                modifiers |= 4;
+                modifier_keys.push(("Meta".into(), "MetaLeft".into(), 91));
+                main_key.clear();
+            }
+            "shift" => {
+                modifiers |= 8;
+                modifier_keys.push(("Shift".into(), "ShiftLeft".into(), 16));
+                main_key.clear();
+            }
+            _ => main_key = part.clone(),
+        }
+    }
+    if main_key.is_empty() {
+        return Err(LensError::usage("usage", "keyboard chord missing its main key."));
+    }
+    let (key, code, vk, text) = combo_key(&main_key);
+    let mut current_modifiers = 0u32;
+    for (key, code, vk) in &modifier_keys {
+        current_modifiers |= match key.as_str() {
+            "Alt" => 1,
+            "Control" => 2,
+            "Meta" => 4,
+            "Shift" => 8,
+            _ => 0,
+        };
+        cdp.send(
+            "Input.dispatchKeyEvent",
+            json!({
+                "type": "rawKeyDown",
+                "key": key,
+                "code": code,
+                "windowsVirtualKeyCode": vk,
+                "nativeVirtualKeyCode": vk,
+                "modifiers": current_modifiers,
+            }),
+            Some(session),
+        )?;
+    }
+    let mut down = json!({
+        "type": "keyDown",
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "nativeVirtualKeyCode": vk,
+        "modifiers": modifiers,
+    });
+    if let Some(text) = text {
+        if modifiers & (2 | 4) == 0 {
+            down["text"] = json!(text);
+        }
+    }
+    cdp.send("Input.dispatchKeyEvent", down, Some(session))?;
+    cdp.send(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": key,
+            "code": code,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+            "modifiers": modifiers,
+        }),
+        Some(session),
+    )?;
+    for (key, code, vk) in modifier_keys.iter().rev() {
+        current_modifiers &= match key.as_str() {
+            "Alt" => !1,
+            "Control" => !2,
+            "Meta" => !4,
+            "Shift" => !8,
+            _ => !0,
+        };
+        cdp.send(
+            "Input.dispatchKeyEvent",
+            json!({
+                "type": "keyUp",
+                "key": key,
+                "code": code,
+                "windowsVirtualKeyCode": vk,
+                "nativeVirtualKeyCode": vk,
+                "modifiers": current_modifiers,
+            }),
+            Some(session),
+        )?;
+    }
+    thread::sleep(Duration::from_millis(60));
+    Ok(json!({ "keyboard": combo, "key": key, "modifiers": modifiers }))
 }
 
 pub fn fill_selector(cdp: &mut CdpClient, session: &str, selector: &str, value: &str) -> Result<Value, LensError> {

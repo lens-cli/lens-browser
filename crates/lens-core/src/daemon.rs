@@ -892,6 +892,23 @@ fn active_page_for_target(
     Ok((session_id, endpoint, target_id, engine))
 }
 
+fn chromium_page_for_target(
+    state: &Arc<Mutex<DaemonState>>,
+    params: &Value,
+    operation: &str,
+) -> Result<(String, String, String), LensError> {
+    let (session_id, endpoint, target_id, engine) = active_page_for_target(state, params)?;
+    if engine != "chromium" {
+        return Err(LensError::new(
+            "unsupported_capability",
+            format!("Engine \"{engine}\" does not support {operation}; start a Chromium profile session for this action."),
+            crate::error::EXIT_UNSUPPORTED,
+        )
+        .with_details(json!({ "engine": engine, "operation": operation, "pinned": true })));
+    }
+    Ok((session_id, endpoint, target_id))
+}
+
 fn resolve_ref_selector(
     state: &Arc<Mutex<DaemonState>>,
     session_id: &str,
@@ -1551,136 +1568,177 @@ fn handle_method(
             Ok(json!({ "profile": profile, "sessionId": session_id, "engine": "chromium", "url": info["url"], "title": info["title"] }))
         }
         "page.click" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
             if reference.is_empty() {
                 return Err(LensError::usage("usage", "page.click requires a ref."));
             }
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.click")?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::click_selector(&mut cdp, &page_session, &selector)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "clicked": result["clicked"] }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "clicked": result["clicked"] }))
+        }
+        "page.dblclick" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.dblclick requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.dblclick")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::dblclick_selector(&mut cdp, &page_session, &selector)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "ref": reference, "doubleClicked": result["doubleClicked"] }))
         }
         "page.fill" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
             let value = params.get("value").and_then(Value::as_str).unwrap_or("");
             if reference.is_empty() {
                 return Err(LensError::usage("usage", "page.fill requires a ref."));
             }
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.fill")?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::fill_selector(&mut cdp, &page_session, &selector, value)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "filled": true }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "filled": true }))
+        }
+        "page.type" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.type requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.type")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::type_selector(&mut cdp, &page_session, &selector, text)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "ref": reference, "typed": result["typed"] }))
+        }
+        "page.focus" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.focus requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.focus")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::focus_selector(&mut cdp, &page_session, &selector)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "ref": reference, "focused": result["focused"], "active": result["active"] }))
         }
         "page.press" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let key = params.get("key").and_then(Value::as_str).unwrap_or("");
             if key.is_empty() {
                 return Err(LensError::usage("usage", "page.press requires a key."));
             }
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.press")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::press_key(&mut cdp, &page_session, key)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "pressed": key }))
+            Ok(json!({ "sessionId": session_id, "pressed": key }))
+        }
+        "page.keyboard" => {
+            let combo = params.get("combo").and_then(Value::as_str).unwrap_or("");
+            if combo.is_empty() {
+                return Err(LensError::usage("usage", "page.keyboard requires a key or chord."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.keyboard")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let result = crate::page::keyboard_combo(&mut cdp, &page_session, combo)?;
+            cdp.close();
+            Ok(json!({ "sessionId": session_id, "keyboard": result["keyboard"], "key": result["key"], "modifiers": result["modifiers"] }))
         }
         "page.scroll" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let direction = params.get("direction").and_then(Value::as_str).unwrap_or("down");
             let amount = params.get("amount").and_then(Value::as_f64);
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.scroll")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::scroll(&mut cdp, &page_session, direction, amount)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "direction": direction, "y": result["y"] }))
+            Ok(json!({ "sessionId": session_id, "direction": direction, "y": result["y"] }))
         }
         "page.hover" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.hover")?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::hover_selector(&mut cdp, &page_session, &selector)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "hovered": true }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "hovered": true }))
         }
         "page.select" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
             let value = params.get("value").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.select")?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::select_option(&mut cdp, &page_session, &selector, value)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "selected": result["selected"] }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "selected": result["selected"] }))
         }
         "page.check" | "page.uncheck" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
             let checked = method == "page.check";
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, method)?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = crate::page::set_checked(&mut cdp, &page_session, &selector, checked)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "checked": result["checked"] }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "checked": result["checked"] }))
         }
         "page.drag" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let from_ref = params.get("from").and_then(Value::as_str).unwrap_or("");
             let to_ref = params.get("to").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.drag")?;
             let from_selector = resolve_ref_selector(state, &session_id, from_ref)?;
             let to_selector = resolve_ref_selector(state, &session_id, to_ref)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::drag_selectors(&mut cdp, &page_session, &from_selector, &to_selector)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "from": from_ref, "to": to_ref, "dragged": true }))
+            Ok(json!({ "sessionId": session_id, "from": from_ref, "to": to_ref, "dragged": true }))
         }
         "page.mouse" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.mouse")?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::click_coords(&mut cdp, &page_session, x, y)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "clicked": true, "x": x, "y": y }))
+            Ok(json!({ "sessionId": session_id, "clicked": true, "x": x, "y": y }))
         }
         "page.upload" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-            let (session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.upload")?;
             let selector = resolve_ref_selector(state, &session_id, reference)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             crate::page::upload_file(&mut cdp, &page_session, &selector, path)?;
             cdp.close();
-            Ok(json!({ "profile": profile, "ref": reference, "uploaded": true }))
+            Ok(json!({ "sessionId": session_id, "ref": reference, "uploaded": true }))
         }
         "page.screenshot" | "page.pdf" => {
-            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("");
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
             if path.is_empty() {
                 return Err(LensError::usage("usage", format!("{method} requires a path.")));
             }
-            let (_session_id, endpoint, target_id) = active_page_for_profile(state, profile)?;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, method)?;
             let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
             let page_session = attach_page(&mut cdp, &target_id)?;
             let result = if method == "page.screenshot" {
@@ -1689,7 +1747,7 @@ fn handle_method(
                 crate::page::pdf(&mut cdp, &page_session, path)?
             };
             cdp.close();
-            Ok(json!({ "profile": profile, "file": result["file"], "bytes": result["bytes"] }))
+            Ok(json!({ "sessionId": session_id, "file": result["file"], "bytes": result["bytes"] }))
         }
         "page.eval" => {
             let expression = params.get("expression").and_then(Value::as_str).unwrap_or("");
