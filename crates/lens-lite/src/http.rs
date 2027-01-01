@@ -177,24 +177,61 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return disallowed_v4(v4);
             }
+            let segments = v6.segments();
+            if segments[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+                let embedded = Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    segments[6] as u8,
+                    (segments[7] >> 8) as u8,
+                    segments[7] as u8,
+                );
+                return disallowed_v4(embedded);
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || segments[0] == 0x2001 && segments[1] == 0x0db8
+                || segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0
         }
     }
 }
 
 fn disallowed_v4(v4: Ipv4Addr) -> bool {
-    let octets = v4.octets();
+    let [a, b, c, _] = v4.octets();
     v4.is_loopback()
         || v4.is_private()
         || v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_multicast()
         || v4.is_broadcast()
-        || octets[0] == 0
+        || a == 0
+        || (a == 100 && (b & 0xc0) == 64)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 240
+}
+
+pub fn resolve_validated<F>(
+    netloc: &str,
+    allow_private_network: bool,
+    resolver: F,
+) -> std::io::Result<Vec<SocketAddr>>
+where
+    F: FnOnce(&str) -> std::io::Result<Vec<SocketAddr>>,
+{
+    let addrs = resolver(netloc)?;
+    match validate_addresses(&addrs, allow_private_network) {
+        Ok(()) => Ok(addrs),
+        Err(err) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("ssrf_blocked: {}", err.message),
+        )),
+    }
 }
 
 pub fn validate_addresses(addrs: &[SocketAddr], allow_private_network: bool) -> Result<(), FetchError> {
@@ -226,10 +263,15 @@ pub fn validate_url(url: &Url, config: &FetchConfig) -> Result<(), FetchError> {
         .host_str()
         .ok_or_else(|| FetchError::new("invalid_url", "URL host is required."))?;
     let port = url.port_or_known_default().unwrap_or(80);
-    let addrs: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|err| FetchError::new("dns_error", format!("Could not resolve {host}: {err}")))?
-        .collect();
+    let addrs: Vec<SocketAddr> = match url.host() {
+        Some(url::Host::Ipv4(ip)) => vec![SocketAddr::new(IpAddr::V4(ip), port)],
+        Some(url::Host::Ipv6(ip)) => vec![SocketAddr::new(IpAddr::V6(ip), port)],
+        Some(url::Host::Domain(domain)) => (domain, port)
+            .to_socket_addrs()
+            .map_err(|err| FetchError::new("dns_error", format!("Could not resolve {host}: {err}")))?
+            .collect(),
+        None => return Err(FetchError::new("invalid_url", "URL host is required.")),
+    };
     if let Err(err) = validate_addresses(&addrs, config.allow_private_network) {
         let details = err.details.clone().unwrap_or(Value::Null);
         return Err(err.with_details(json!({ "host": host, "address": details })));
@@ -268,11 +310,9 @@ impl HttpClient {
     fn build_agent(&self) -> Result<ureq::Agent, FetchError> {
         let allow_private = self.config.allow_private_network;
         let resolver = move |netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
-            let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
-            match validate_addresses(&addrs, allow_private) {
-                Ok(()) => Ok(addrs),
-                Err(err) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("ssrf_blocked: {}", err.message))),
-            }
+            resolve_validated(netloc, allow_private, |host| {
+                Ok(host.to_socket_addrs()?.collect())
+            })
         };
         let mut builder = ureq::AgentBuilder::new()
             .timeout(Duration::from_millis(self.config.timeout_ms))

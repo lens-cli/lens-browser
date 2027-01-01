@@ -233,3 +233,92 @@ fn proxy_routes_requests_through_configured_proxy() {
         seen.lock().unwrap()
     );
 }
+
+#[test]
+fn redirect_chain_handles_relative_and_absolute_hops() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let path = raw.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (status, location, body): (u16, Option<String>, &[u8]) = match path.as_str() {
+                "/a" => (302, Some("/b".to_string()), b""),
+                "/b" => (301, Some(format!("http://127.0.0.1:{port}/c")), b""),
+                "/c" => (200, None, b"FINAL_HOP"),
+                _ => (404, None, b"missing"),
+            };
+            let mut response = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+            if let Some(location) = location {
+                response.push_str(&format!("Location: {location}\r\n"));
+            }
+            response.push_str("\r\n");
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let response = HttpClient::new(local_config())
+        .fetch(&format!("http://127.0.0.1:{port}/a"))
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.text(), "FINAL_HOP");
+    assert_eq!(response.redirects.len(), 2);
+}
+
+#[test]
+fn resolve_validated_blocks_dns_rebinding_on_connect_lookup() {
+    use lens_lite::http::resolve_validated;
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let public: SocketAddr = "93.184.216.34:80".parse().unwrap();
+    let private: SocketAddr = "127.0.0.1:80".parse().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = calls.clone();
+    let first = resolve_validated("rebind.test:80", false, |_| {
+        scripted.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![public])
+    })
+    .unwrap();
+    assert_eq!(first, vec![public]);
+    let second = resolve_validated("rebind.test:80", false, |_| {
+        scripted.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![private])
+    })
+    .unwrap_err();
+    assert_eq!(second.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(second.to_string().contains("ssrf_blocked"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn proxy_host_resolution_obeys_ssrf_policy() {
+    let port = serve(|_, _| (200, vec![], b"proxy".to_vec()));
+    let config = FetchConfig {
+        allow_private_network: false,
+        timeout_ms: 1500,
+        proxy: Some(format!("http://127.0.0.1:{port}")),
+        ..Default::default()
+    };
+    let err = HttpClient::new(config)
+        .fetch("http://93.184.216.34/")
+        .unwrap_err();
+    assert_eq!(err.code, "ssrf_blocked", "unexpected error: {err}");
+}
+
+#[test]
+fn ipv6_loopback_and_private_literals_are_refused_by_url_validation() {
+    use lens_lite::http::validate_url;
+    let config = FetchConfig::default();
+    for raw in ["http://[::1]/", "http://[fd00::1]/", "http://[fe80::1]/", "http://[::ffff:127.0.0.1]/", "http://[64:ff9b::7f00:1]/"] {
+        let url = url::Url::parse(raw).unwrap();
+        let err = match validate_url(&url, &config) {
+            Ok(()) => panic!("{raw} was allowed (host={:?})", url.host()),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, "ssrf_blocked", "{raw}: {err}");
+    }
+}
