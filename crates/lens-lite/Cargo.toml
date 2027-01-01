@@ -1,0 +1,16 @@
+[package]
+name = "lens-lite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lens-lite"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+lens-core = { path = "../lens-core" }
