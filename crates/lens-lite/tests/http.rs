@@ -1,0 +1,183 @@
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener};
+use std::thread;
+use std::time::Duration;
+
+use lens_lite::http::{FetchConfig, HttpClient, is_disallowed_ip};
+
+fn serve<F>(handler: F) -> u16
+where
+    F: Fn(&str, &str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let mut lines = raw.lines();
+            let request_line = lines.next().unwrap_or("");
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let cookie = raw
+                .lines()
+                .find(|line| line.to_lowercase().starts_with("cookie:"))
+                .map(|line| line.split_once(':').map(|(_, v)| v.trim().to_string()).unwrap_or_default())
+                .unwrap_or_default();
+            let (status, headers, body) = handler(&path, &cookie);
+            let reason = match status {
+                200 => "OK",
+                302 => "Found",
+                404 => "Not Found",
+                _ => "Status",
+            };
+            let mut response = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+            for (name, value) in headers {
+                response.push_str(&format!("{name}: {value}\r\n"));
+            }
+            response.push_str("\r\n");
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    port
+}
+
+fn local_config() -> FetchConfig {
+    FetchConfig {
+        allow_private_network: true,
+        timeout_ms: 2000,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn redirects_and_cookies_round_trip() {
+    let port = serve(|path, cookie| match path {
+        "/start" => (
+            302,
+            vec![
+                ("Location".to_string(), "/next".to_string()),
+                ("Set-Cookie".to_string(), "sid=abc; Path=/; HttpOnly".to_string()),
+            ],
+            Vec::new(),
+        ),
+        "/next" => (200, vec![], format!("NEXT|cookie={cookie}").into_bytes()),
+        _ => (404, vec![], b"missing".to_vec()),
+    });
+    let mut client = HttpClient::new(local_config());
+    let response = client.fetch(&format!("http://127.0.0.1:{port}/start")).unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.redirects.len(), 1);
+    assert!(response.text().contains("NEXT|cookie=sid=abc"), "body: {}", response.text());
+    let stored = client.cookies.all();
+    assert!(stored.iter().any(|cookie| cookie["name"] == "sid" && cookie["value"] == "abc"));
+}
+
+#[test]
+fn decodes_gzip_and_brotli_bodies() {
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+    fn brotli(data: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut output, 4096, 5, 22);
+            writer.write_all(data).unwrap();
+        }
+        output
+    }
+    let gz = gzip(b"GZIP_CONTENT");
+    let br = brotli(b"BROTLI_CONTENT");
+    let gz_clone = gz.clone();
+    let br_clone = br.clone();
+    let port = serve(move |path, _| match path {
+        "/gzip" => (200, vec![("Content-Encoding".to_string(), "gzip".to_string())], gz_clone.clone()),
+        "/br" => (200, vec![("Content-Encoding".to_string(), "br".to_string())], br_clone.clone()),
+        _ => (404, vec![], b"missing".to_vec()),
+    });
+    let mut client = HttpClient::new(local_config());
+    let gz_response = client.fetch(&format!("http://127.0.0.1:{port}/gzip")).unwrap();
+    assert_eq!(gz_response.text(), "GZIP_CONTENT");
+    let br_response = client.fetch(&format!("http://127.0.0.1:{port}/br")).unwrap();
+    assert_eq!(br_response.text(), "BROTLI_CONTENT");
+}
+
+#[test]
+fn timeouts_report_clear_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer);
+            thread::sleep(Duration::from_millis(500));
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let config = FetchConfig {
+        allow_private_network: true,
+        timeout_ms: 100,
+        ..Default::default()
+    };
+    let err = HttpClient::new(config)
+        .fetch(&format!("http://127.0.0.1:{port}/slow"))
+        .unwrap_err();
+    assert_eq!(err.code, "timeout");
+}
+
+#[test]
+fn ssrf_guard_blocks_private_targets_by_default() {
+    for ip in ["127.0.0.1", "10.0.0.1", "192.168.1.5", "169.254.169.254", "::1", "fd00::1", "fe80::1"] {
+        assert!(is_disallowed_ip(ip.parse::<IpAddr>().unwrap()), "{ip} should be blocked");
+    }
+    assert!(!is_disallowed_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+
+    let port = serve(|_, _| (200, vec![], b"ok".to_vec()));
+    let err = HttpClient::new(FetchConfig::default())
+        .fetch(&format!("http://127.0.0.1:{port}/"))
+        .unwrap_err();
+    assert_eq!(err.code, "ssrf_blocked");
+    let ok = HttpClient::new(local_config())
+        .fetch(&format!("http://127.0.0.1:{port}/"))
+        .unwrap();
+    assert_eq!(ok.status, 200);
+}
+
+#[test]
+fn body_and_decompression_caps_are_enforced() {
+    let big = vec![b'A'; 100_000];
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&big).unwrap();
+    let bomb = encoder.finish().unwrap();
+    let bomb_clone = bomb.clone();
+    let port = serve(move |path, _| match path {
+        "/large" => (200, vec![], vec![b'B'; 5000]),
+        "/bomb" => (200, vec![("Content-Encoding".to_string(), "gzip".to_string())], bomb_clone.clone()),
+        _ => (404, vec![], b"missing".to_vec()),
+    });
+
+    let wire_cap = FetchConfig {
+        allow_private_network: true,
+        max_wire_bytes: 100,
+        ..Default::default()
+    };
+    let err = HttpClient::new(wire_cap)
+        .fetch(&format!("http://127.0.0.1:{port}/large"))
+        .unwrap_err();
+    assert_eq!(err.code, "body_too_large");
+
+    let decompression_cap = FetchConfig {
+        allow_private_network: true,
+        max_decompressed_bytes: 1000,
+        ..Default::default()
+    };
+    let err = HttpClient::new(decompression_cap)
+        .fetch(&format!("http://127.0.0.1:{port}/bomb"))
+        .unwrap_err();
+    assert_eq!(err.code, "decompression_bomb");
+}

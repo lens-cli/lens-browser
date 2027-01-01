@@ -9,8 +9,12 @@ name = "lens-lite"
 path = "src/main.rs"
 
 [dependencies]
+brotli = "9"
+flate2 = "1"
 serde_json = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+url = "2"
 
 [dev-dependencies]
 lens-core = { path = "../lens-core" }
