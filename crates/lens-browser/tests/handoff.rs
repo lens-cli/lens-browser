@@ -3,8 +3,6 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -63,18 +61,16 @@ fn handoff_swaps_browser_keeps_lock_and_preserves_profile_state() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_server = hits.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer);
-            let index = hits_server.fetch_add(1, Ordering::SeqCst);
-            let setter = if index == 0 {
-                "<script>if(!localStorage.getItem('handoff-test'))localStorage.setItem('handoff-test','kept');if(!document.cookie.includes('sid=abc'))document.cookie='sid=abc; path=/; max-age=3600';</script>"
-            } else {
+            let request_line = String::from_utf8_lossy(&buffer).lines().next().unwrap_or("").to_string();
+            let setter = if request_line.contains("?check=1") {
                 ""
+            } else {
+                "<script>localStorage.setItem('handoff-test','kept');document.cookie='sid=abc; path=/; max-age=3600';</script>"
             };
             let body = format!("<!doctype html><html><head><title>Handoff</title></head><body>{setter}<p>HANDOFF_TOKEN</p></body></html>");
             let response = format!(
@@ -115,7 +111,7 @@ fn handoff_swaps_browser_keeps_lock_and_preserves_profile_state() {
     let (_, status2) = run_cli(&root, &["handoff.status", "--profile", "work", "--json"]);
     assert_eq!(status2["handoff"], false);
 
-    let (code, reopened) = run_cli(&root, &["page.open", &home, "--profile", "work", "--json"]);
+    let (code, reopened) = run_cli(&root, &["page.open", &format!("{home}?check=1"), "--profile", "work", "--json"]);
     assert_eq!(code, 0, "reopen failed: {reopened}");
     let (_, local) = run_cli(&root, &["page.eval", "localStorage.getItem('handoff-test')", "--profile", "work", "--json"]);
     assert_eq!(local["value"], "kept", "localStorage lost across handoff");

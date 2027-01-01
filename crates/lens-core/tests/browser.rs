@@ -2,8 +2,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,18 +49,16 @@ fn headless_profile_persists_storage_and_cookies_across_launches() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_server = hits.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer);
-            let index = hits_server.fetch_add(1, Ordering::SeqCst);
-            let setter = if index == 0 {
-                "<script>if(!localStorage.getItem('lens-test'))localStorage.setItem('lens-test','persisted');if(!document.cookie.includes('sid=abc'))document.cookie='sid=abc; path=/; max-age=3600';</script>"
-            } else {
+            let request_line = String::from_utf8_lossy(&buffer).lines().next().unwrap_or("").to_string();
+            let setter = if request_line.contains("?check=1") {
                 ""
+            } else {
+                "<script>localStorage.setItem('lens-test','persisted');document.cookie='sid=abc; path=/; max-age=3600';</script>"
             };
             let body = format!("<!doctype html><html><head><title>Fixture</title></head><body>{setter}<p id=\"t\">HELLO_TOKEN</p></body></html>");
             let response = format!(
@@ -102,7 +98,7 @@ fn headless_profile_persists_storage_and_cookies_across_launches() {
     let mut browser2 = launch_browser(&profile_dir, "headless", &[], 20_000).unwrap();
     let mut cdp2 = CdpClient::connect(&browser2.endpoint).unwrap();
     let (_target2, session2) = cdp2.new_page("about:blank").unwrap();
-    cdp2.navigate(&session2, &url).unwrap();
+    cdp2.navigate(&session2, &format!("{url}?check=1")).unwrap();
     let loaded2 = wait_until(10_000, || {
         cdp2.evaluate(&session2, "document.getElementById('t')?.innerText || ''")
             .map(|value| value == "HELLO_TOKEN")
