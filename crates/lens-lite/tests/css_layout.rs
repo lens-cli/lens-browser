@@ -176,3 +176,25 @@ fn box_sizing_percent_max_width_and_auto_margins_apply() {
     let border_node = doc.query_selector(doc.root, "#borderbox").unwrap();
     assert_eq!(map[&border_node].box_sizing, "border-box");
 }
+
+#[test]
+fn ancestor_display_none_hides_descendants_but_visibility_can_be_overridden() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        .hidden-parent { visibility: hidden; }
+        .hidden-parent .shown { visibility: visible; }
+        .invisible-parent { display: none; }
+    </style></head><body>
+        <div class="hidden-parent"><span id="shown" class="shown">VISIBLE_CHILD</span></div>
+        <div class="invisible-parent"><button id="gone">GONE</button></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let styles = compute_styles(&doc);
+    let shown = doc.query_selector(doc.root, "#shown").unwrap();
+    let gone = doc.query_selector(doc.root, "#gone").unwrap();
+    assert!(layout.box_for(shown).map(|item| item.visible).unwrap_or(false), "visibility:visible child should render inside visibility:hidden parent");
+    assert!(layout.box_for(gone).is_none(), "display:none ancestor should remove descendant boxes");
+    let (code, _) = lens_lite::layout::check_visibility(&doc, gone, &styles);
+    assert_eq!(code, "element_hidden", "ancestor display:none must hide descendant from interaction");
+}

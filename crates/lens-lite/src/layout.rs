@@ -145,7 +145,7 @@ impl<'a> Placer<'a> {
         cursor: &mut (f64, f64),
         line: &mut (f64, f64),
         parent_x: f64,
-        parent_visible: bool,
+        _parent_visible: bool,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
         let style = self.style(node).clone();
@@ -155,7 +155,7 @@ impl<'a> Placer<'a> {
         if let Some(reason) = &style.unsupported {
             return Err(LayoutFailure::unsupported(reason.clone()));
         }
-        let visible = parent_visible && style.visibility != "hidden" && style.visibility != "collapse";
+        let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
         let border = style.border_width;
         let extras_w = style.padding_left + style.padding_right + 2.0 * border;
@@ -489,8 +489,14 @@ pub fn check_visibility(doc: &DomDocument, node: usize, styles: &HashMap<usize, 
     let Some(style) = styles.get(&node) else {
         return ("element_hidden", "Element has no layout box (display:none or detached).".to_string());
     };
-    if doc.has_attr(node, "hidden") || style.display == "none" {
-        return ("element_hidden", "Element is hidden (display:none or hidden attribute).".to_string());
+    let mut ancestor = Some(node);
+    while let Some(id) = ancestor {
+        let hidden_attr = doc.has_attr(id, "hidden");
+        let display_none = styles.get(&id).map(|value| value.display == "none").unwrap_or(false);
+        if hidden_attr || display_none {
+            return ("element_hidden", "Element is hidden (display:none or hidden attribute).".to_string());
+        }
+        ancestor = doc.node(id).and_then(|item| item.parent);
     }
     if style.visibility == "hidden" || style.visibility == "collapse" {
         return ("element_hidden", "Element has visibility:hidden.".to_string());
