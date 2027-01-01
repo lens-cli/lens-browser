@@ -636,11 +636,14 @@ dependencies = [
  "flate2",
  "html5ever",
  "lens-core",
+ "libc",
  "markup5ever_rcdom",
+ "rand 0.8.8",
  "serde_json",
  "tungstenite",
  "ureq",
  "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
