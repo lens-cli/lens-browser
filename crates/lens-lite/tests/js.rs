@@ -54,12 +54,42 @@ fn serve(handler: impl Fn(&str, &[(&str, String)]) -> (u16, Vec<(String, String)
             let handler = handler.clone();
             thread::spawn(move || {
                 let mut stream = stream;
-                let mut buffer = [0u8; 16384];
-                let read = stream.read(&mut buffer).unwrap_or(0);
-                if read == 0 {
+                let mut raw_bytes = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+                loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw_bytes.extend_from_slice(&chunk[..read]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw_bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&raw_bytes[..pos]);
+                            for line in head.split("\r\n").skip(1) {
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw_bytes.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                    if raw_bytes.len() >= 65536 {
+                        break;
+                    }
+                }
+                if raw_bytes.is_empty() {
                     return;
                 }
-                let raw = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let raw = String::from_utf8_lossy(&raw_bytes).to_string();
                 let mut lines = raw.split("\r\n");
                 let request_line = lines.next().unwrap_or("");
                 let parts: Vec<&str> = request_line.split_whitespace().collect();
