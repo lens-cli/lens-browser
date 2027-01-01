@@ -138,7 +138,10 @@ pub fn apply_worker_sandbox(heap_bytes: u64, time_ms: u64, rss_bytes: u64) -> Re
     let _ = set_limit(libc::RLIMIT_CORE as i32, 0);
     #[cfg(target_os = "linux")]
     {
-        let address_space = heap_bytes.saturating_add(256 * 1024 * 1024).max(384 * 1024 * 1024);
+        // V8 reserves a large virtual address range (pointer-compression cage) even
+        // when its actual heap is capped; keep a generous virtual ceiling so the
+        // isolate can map its cage while heap/RSS caps are enforced separately.
+        let address_space = heap_bytes.saturating_add(16 * 1024 * 1024 * 1024);
         set_limit(libc::RLIMIT_AS as i32, address_space)?;
     }
     let _ = (heap_bytes, rss_bytes);
@@ -151,20 +154,22 @@ pub fn apply_worker_sandbox(heap_bytes: u64, time_ms: u64, rss_bytes: u64) -> Re
 
 #[cfg(windows)]
 pub fn apply_worker_sandbox(heap_bytes: u64, time_ms: u64, rss_bytes: u64) -> Result<(), String> {
-    use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_DYNAMIC_CODE_POLICY;
-    use windows_sys::Win32::System::Threading::{ProcessDynamicCodePolicy, SetProcessMitigationPolicy};
+    use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY;
+    use windows_sys::Win32::System::Threading::{ProcessExtensionPointDisablePolicy, SetProcessMitigationPolicy};
     let _ = (heap_bytes, time_ms, rss_bytes);
-    let mut policy: PROCESS_MITIGATION_DYNAMIC_CODE_POLICY = unsafe { std::mem::zeroed() };
+    // Dynamic-code prohibition would block V8's JIT; disable legacy extension-point
+    // injection instead (still a process mitigation policy, compatible with V8).
+    let mut policy: PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY = unsafe { std::mem::zeroed() };
     policy.Anonymous.Flags = 1;
     let rc = unsafe {
         SetProcessMitigationPolicy(
-            ProcessDynamicCodePolicy,
+            ProcessExtensionPointDisablePolicy,
             &policy as *const _ as *const std::ffi::c_void,
-            std::mem::size_of::<PROCESS_MITIGATION_DYNAMIC_CODE_POLICY>(),
+            std::mem::size_of::<PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY>(),
         )
     };
     if rc == 0 {
-        return Err("SetProcessMitigationPolicy(DynamicCode) failed".to_string());
+        return Err("SetProcessMitigationPolicy(ExtensionPointDisable) failed".to_string());
     }
     Ok(())
 }

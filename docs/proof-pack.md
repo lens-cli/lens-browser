@@ -44,7 +44,7 @@ Reproduce: `cargo test -p lens-lite`, `cargo test -p lens-browser --test engine_
 
 Reproduce: `cargo test -p lens-lite --test isolation` and `cargo test -p lens-browser --test engine_runtime`.
 - Per-page worker processes: crash-contained (kill worker; sibling survives; dead target reports `worker_crashed`/`resource_limit_exceeded`), timeout kills only hung worker, heap cap aborts oversized parse with `resource_limit_exceeded` and sibling survives, per-worker RSS cap kills over-budget worker, aggregate RSS ceiling kills heavy worker and releases slot, admission rejects overload/queue full/deadline timeout, per-tenant fairness rotates slots, max workers frees on close.
-- Platform primitives: macOS Seatbelt profile + rlimits; Linux seccomp-BPF + RLIMIT_AS/CPU/CORE; Windows Job Object memory/time/active-process + dynamic-code mitigation (CI `windows-latest` green); failure to apply sandbox exits worker (fail closed).
+- Platform primitives: macOS Seatbelt profile + rlimits; Linux seccomp-BPF + RLIMIT_AS/CPU/CORE; Windows Job Object memory/time/active-process + extension-point-disable mitigation (CI `windows-latest` green); failure to apply sandbox exits worker (fail closed).
 
 ## Chromium command surface (S006, S007, S012–S017, S033)
 

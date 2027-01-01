@@ -1737,7 +1737,8 @@ fn handle_method(
                             .as_str()
                             .unwrap_or("")
                             .to_string();
-                        let title = cdp.evaluate(&page_session, "document.title")?.as_str().unwrap_or("").to_string();
+                        let info = cdp.send("LP.getPageInfo", json!({}), Some(&page_session))?;
+                        let title = info["title"].as_str().unwrap_or("").to_string();
                         Ok((title, text))
                     })();
                     let _ = cdp.send("Target.closeTarget", json!({ "targetId": target_id }), None);
@@ -2216,14 +2217,13 @@ fn handle_method(
                 let page_session = attach_page(&mut cdp, &target_id)?;
                 if engine == "lite" {
                     cdp.send("Page.navigate", json!({ "url": url }), Some(&page_session))?;
-                    let title = cdp.evaluate(&page_session, "document.title")?;
-                    let current_url = cdp.evaluate(&page_session, "location.href")?;
+                    let info = cdp.send("LP.getPageInfo", json!({}), Some(&page_session))?;
                     cdp.close();
                     return Ok(json!({
                         "sessionId": session_id,
                         "engine": engine,
-                        "url": current_url,
-                        "title": title,
+                        "url": info["url"],
+                        "title": info["title"],
                     }));
                 }
                 let (rules, dialog_policy) = session_cdp_options(state, &session_id);

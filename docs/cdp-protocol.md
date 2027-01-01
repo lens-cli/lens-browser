@@ -81,7 +81,7 @@ platform primitives plus an in-process allocation cap:
 - Linux: seccomp-BPF deny filter for shell/namespace/module/key/ptrace syscalls after startup, plus
   `RLIMIT_AS`, `RLIMIT_CPU` and `RLIMIT_CORE`.
 - Windows: Job Object with process/job memory, process/job user-time limits, active-process limit 1,
-  kill-on-close and die-on-unhandled-exception; the worker also applies dynamic-code process mitigation.
+  kill-on-close and die-on-unhandled-exception; the worker also applies extension-point-disable process mitigation (V8 JIT compatible).
 - All platforms: a global-allocator heap cap aborts the worker on breach; the parent enforces a per-command
   deadline, per-worker RSS cap and aggregate RSS/CPU ceilings, marks the target failed and releases its slot.
 

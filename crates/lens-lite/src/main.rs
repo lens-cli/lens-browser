@@ -250,6 +250,34 @@ impl WorkerHandle {
         }
     }
 
+    fn handle_response(&mut self, response: Value) -> Result<Value, (i64, String)> {
+        if response.get("ok").and_then(Value::as_bool) == Some(false) {
+            let code = response.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+            let message = response
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("worker_error")
+                .to_string();
+            if code == -32002 {
+                self.dead = Some(message.clone());
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_millis(300) {
+                    if matches!(self.child.try_wait(), Ok(Some(_))) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if matches!(self.child.try_wait(), Ok(None)) {
+                    let _ = self.child.kill();
+                }
+                let _ = self.child.wait();
+            }
+            return Err((code, message));
+        }
+        self.check_rss_after()?;
+        Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    }
+
     fn call(&mut self, command: Value) -> Result<Value, (i64, String)> {
         if let Some(reason) = &self.dead {
             return Err((-32001, reason.clone()));
@@ -274,34 +302,11 @@ impl WorkerHandle {
             }
             let wait = (deadline - now).min(Duration::from_millis(20));
             match self.rx.recv_timeout(wait) {
-                Ok(response) => {
-                    if response.get("ok").and_then(Value::as_bool) == Some(false) {
-                        let code = response.get("code").and_then(Value::as_i64).unwrap_or(-32000);
-                        let message = response
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("worker_error")
-                            .to_string();
-                        if code == -32002 {
-                            self.dead = Some(message.clone());
-                            let started = Instant::now();
-                            while started.elapsed() < Duration::from_millis(300) {
-                                if matches!(self.child.try_wait(), Ok(Some(_))) {
-                                    break;
-                                }
-                                thread::sleep(Duration::from_millis(10));
-                            }
-                            if matches!(self.child.try_wait(), Ok(None)) {
-                                let _ = self.child.kill();
-                            }
-                            let _ = self.child.wait();
-                        }
-                        return Err((code, message));
-                    }
-                    self.check_rss_after()?;
-                    return Ok(response.get("result").cloned().unwrap_or(Value::Null));
-                }
+                Ok(response) => return self.handle_response(response),
                 Err(RecvTimeoutError::Timeout) => {
+                    if let Ok(response) = self.rx.try_recv() {
+                        return self.handle_response(response);
+                    }
                     if last_rss_check.elapsed() >= Duration::from_millis(50) {
                         last_rss_check = Instant::now();
                         if let Some(rss) = process_rss_bytes(self.pid) {
@@ -317,12 +322,18 @@ impl WorkerHandle {
                         }
                     }
                     if let Ok(Some(_)) = self.child.try_wait() {
+                        if let Ok(response) = self.rx.recv_timeout(Duration::from_millis(150)) {
+                            return self.handle_response(response);
+                        }
                         let reason = self.exit_reason();
                         self.dead = Some(reason.clone());
                         return Err((-32001, reason));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
+                    if let Ok(response) = self.rx.try_recv() {
+                        return self.handle_response(response);
+                    }
                     let reason = self.exit_reason();
                     self.dead = Some(reason.clone());
                     if let Ok(Some(_)) = self.child.try_wait() {
@@ -730,6 +741,13 @@ fn handle_command(state: &Arc<Mutex<LiteState>>, shutdown: &Arc<AtomicBool>, mes
                     "LP.getForms" => Ok(json!({ "forms": handle.call(json!({ "id": 1, "cmd": "forms" }))? })),
                     _ => Ok(handle.call(json!({ "id": 1, "cmd": "snapshot" }))?),
                 }
+            }
+            "LP.getPageInfo" => {
+                let Some(session_id) = session else {
+                    return Err((-32000, "LP.getPageInfo requires a session".to_string()));
+                };
+                let handle = session_target(state, session_id)?;
+                handle.call(json!({ "id": 1, "cmd": "pageInfo" }))
             }
             "Runtime.evaluate" => {
                 let Some(session_id) = session else {
@@ -1391,6 +1409,10 @@ fn run_worker(allow_private_network: bool, heap_bytes: u64, time_ms: u64, rss_by
             "evaluate" => {
                 let expression = message.get("expression").and_then(Value::as_str).unwrap_or("");
                 state.evaluate(expression)
+            }
+            "pageInfo" => {
+                let shared = state.shared.borrow();
+                Ok(json!({ "url": shared.url, "title": lens_lite::dom::extract_title_doc(&shared.dom) }))
             }
             "click" => {
                 let selector = message.get("selector").and_then(Value::as_str).unwrap_or("");
