@@ -8,8 +8,10 @@ use lens_core::{LensError, ProfileStore, SessionStore, EXIT_FAILURE, EXIT_OK, EX
 use serde_json::json;
 
 fn usage() -> &'static str {
-    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP:
+    "lens-browser — agent-first browser runtime\n\nUsage: lens-browser <command> [args] [flags]\n\nProfile commands:\n  profile.create <name>\n  profile.list\n  profile.show <name>\n  profile.delete <name> --yes\n\nSession commands:\n  session.create --profile <name> [--mode headless|headed]\n  session.create --ephemeral [--mode headless|headed]\n  session.list\n  session.show <id>\n  session.delete <id> --yes\n\nSetup commands:\n  engine.install --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  engine.upgrade --source <path> --version <v> [--engine lite] [--sha256 <hex>] [--api-version 1]\n  doctor\n  daemon.connect\n  daemon.close\n\nMCP and skills:
   mcp                       Start the MCP server on stdio
+  mcp.http [--bind 127.0.0.1] [--port 8765] [--token-file path] [--allow-non-loopback]
+  skills [--out <path>]     Print/install the versioned agent skill bundle
 
 Global flags:\n  --json    Machine-readable JSON on stdout\n  --yes     Confirm destructive operations\n  --help    Show this help"
 }
@@ -36,7 +38,13 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             "--detach" => {
                 value_flags.push(("detach".to_string(), "true".to_string()));
             }
-            "--profile" | "--session" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" => {
+            "--continue" => {
+                value_flags.push(("continue".to_string(), "true".to_string()));
+            }
+            "--fail-fast" => {
+                value_flags.push(("fail-fast".to_string(), "true".to_string()));
+            }
+            "--profile" | "--session" | "--mode" | "--source" | "--version" | "--sha256" | "--api-version" | "--engine" | "--timeout" | "--out" => {
                 let Some(value) = args.get(i + 1) else {
                     return Err(LensError::usage("usage", format!("Flag {arg} requires a value.")));
                 };
@@ -159,6 +167,20 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             install_engine_version(options)
         }
         "doctor" => run_doctor(&profiles),
+        "skills" => {
+            let content = mcp::SKILL_MARKDOWN.to_string();
+            if let Some(path) = flag("out") {
+                if let Some(parent) = std::path::Path::new(path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|err| LensError::failure("skills_write_failed", err.to_string()))?;
+                    }
+                }
+                std::fs::write(path, &content).map_err(|err| LensError::failure("skills_write_failed", err.to_string()))?;
+                Ok(json!({ "name": mcp::SKILL_NAME, "version": env!("CARGO_PKG_VERSION"), "file": path, "installed": true }))
+            } else {
+                Ok(json!({ "name": mcp::SKILL_NAME, "version": env!("CARGO_PKG_VERSION"), "content": content }))
+            }
+        }
         "page.open" => {
             let url = require(1, "url")?;
             let mut params = base_target("page.open")?;
@@ -355,6 +377,162 @@ fn run(args: &[String]) -> Result<serde_json::Value, LensError> {
             let params = base_target("page.errors")?;
             let mut client = ensure_daemon()?;
             client.request("page.errors", serde_json::Value::Object(params))
+        }
+        "flow.record" => {
+            let name = require(1, "name")?;
+            let mut params = base_target("flow.record")?;
+            params.insert("name".to_string(), json!(name));
+            let mut client = ensure_daemon()?;
+            client.request("flow.record", serde_json::Value::Object(params))
+        }
+        "flow.stop" => {
+            let params = base_target("flow.stop")?;
+            let mut client = ensure_daemon()?;
+            client.request("flow.stop", serde_json::Value::Object(params))
+        }
+        "flow.list" => {
+            let mut client = ensure_daemon()?;
+            client.request("flow.list", json!({}))
+        }
+        "flow.show" => {
+            let name = require(1, "name")?;
+            let mut client = ensure_daemon()?;
+            client.request("flow.show", json!({ "name": name }))
+        }
+        "flow.delete" => {
+            let name = require(1, "name")?;
+            let mut client = ensure_daemon()?;
+            client.request("flow.delete", json!({ "name": name }))
+        }
+        "flow.run" => {
+            let name = require(1, "name")?;
+            let mut params = serde_json::Map::new();
+            params.insert("name".to_string(), json!(name));
+            if let Some(profile) = flag("profile") {
+                params.insert("profile".to_string(), json!(profile));
+            }
+            if let Some(session) = flag("session") {
+                params.insert("sessionId".to_string(), json!(session));
+            }
+            params.insert("continue".to_string(), json!(flag("continue").is_some()));
+            let mut client = ensure_daemon()?;
+            client.request("flow.run", serde_json::Value::Object(params))
+        }
+        "batch.text" => {
+            let urls: Vec<String> = positional.iter().skip(1).cloned().collect();
+            if urls.is_empty() {
+                return Err(LensError::usage("usage", "batch.text requires at least one URL."));
+            }
+            let mut client = ensure_daemon()?;
+            client.request(
+                "batch.text",
+                json!({ "urls": urls, "failFast": flag("fail-fast").is_some() }),
+            )
+        }
+        "webmcp.tools" => {
+            let params = base_target("webmcp.tools")?;
+            let mut client = ensure_daemon()?;
+            client.request("webmcp.tools", serde_json::Value::Object(params))
+        }
+        "webmcp.call" => {
+            let tool = require(1, "tool")?;
+            let mut params = base_target("webmcp.call")?;
+            params.insert("tool".to_string(), json!(tool));
+            if let Some(raw) = positional.get(2) {
+                let parsed: serde_json::Value = serde_json::from_str(raw)
+                    .map_err(|_| LensError::usage("usage", "webmcp.call arguments must be valid JSON."))?;
+                params.insert("arguments".to_string(), parsed);
+            }
+            let mut client = ensure_daemon()?;
+            client.request("webmcp.call", serde_json::Value::Object(params))
+        }
+        "adapter.load" => {
+            let path = require(1, "config")?;
+            let mut client = ensure_daemon()?;
+            client.request("adapter.load", json!({ "path": path }))
+        }
+        "adapter.list" => {
+            let mut client = ensure_daemon()?;
+            client.request("adapter.list", json!({}))
+        }
+        "adapter.remove" => {
+            let name = require(1, "name")?;
+            let mut client = ensure_daemon()?;
+            client.request("adapter.remove", json!({ "name": name }))
+        }
+        "adapter.smoke" => {
+            let name = require(1, "name")?;
+            let mut client = ensure_daemon()?;
+            client.request("adapter.smoke", json!({ "name": name }))
+        }
+        "adapter.call" => {
+            let name = require(1, "name")?;
+            let command = require(2, "method")?;
+            let params_value = positional
+                .get(3)
+                .map(|raw| serde_json::from_str(raw).unwrap_or_else(|_| json!(raw)))
+                .unwrap_or_else(|| json!({}));
+            let mut client = ensure_daemon()?;
+            client.request(
+                "adapter.call",
+                json!({
+                    "name": name,
+                    "command": command,
+                    "params": params_value,
+                    "sessionId": flag("session"),
+                }),
+            )
+        }
+        "plugin.load" => {
+            let path = require(1, "manifest")?;
+            let mut client = ensure_daemon()?;
+            client.request("plugin.load", json!({ "path": path }))
+        }
+        "plugin.list" => {
+            let mut client = ensure_daemon()?;
+            client.request("plugin.list", json!({}))
+        }
+        "plugin.run" => {
+            let plugin = require(1, "plugin")?;
+            let command = require(2, "command")?;
+            let timeout_ms: u64 = flag("timeout").and_then(|value| value.parse().ok()).unwrap_or(5000);
+            let input = positional
+                .get(3)
+                .map(|raw| serde_json::from_str(raw).unwrap_or_else(|_| json!(raw)))
+                .unwrap_or(serde_json::Value::Null);
+            let mut client = ensure_daemon()?;
+            client.request(
+                "plugin.run",
+                json!({ "plugin": plugin, "command": command, "input": input, "timeoutMs": timeout_ms }),
+            )
+        }
+        "page.locate" => {
+            let kind = require(1, "kind")?;
+            let value = require(2, "value")?;
+            let mut params = base_target("page.locate")?;
+            params.insert("kind".to_string(), json!(kind));
+            params.insert("value".to_string(), json!(value));
+            let mut client = ensure_daemon()?;
+            client.request("page.locate", serde_json::Value::Object(params))
+        }
+        "page.is" => {
+            let reference = require(1, "ref")?;
+            let state_name = require(2, "state")?;
+            let mut params = base_target("page.is")?;
+            params.insert("ref".to_string(), json!(reference));
+            params.insert("state".to_string(), json!(state_name));
+            let mut client = ensure_daemon()?;
+            client.request("page.is", serde_json::Value::Object(params))
+        }
+        "page.record" => {
+            let path = require(1, "file")?;
+            let mut params = base_target("page.record")?;
+            params.insert("path".to_string(), json!(path));
+            if let Some(duration) = positional.get(2).and_then(|value| value.parse::<u64>().ok()) {
+                params.insert("durationMs".to_string(), json!(duration));
+            }
+            let mut client = ensure_daemon()?;
+            client.request("page.record", serde_json::Value::Object(params))
         }
         "page.fill" => {
             let reference = require(1, "ref")?;
@@ -664,6 +842,27 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("__supervisor") {
         return ExitCode::from(run_supervisor().clamp(0, 255) as u8);
+    }
+    if args.first().map(String::as_str) == Some("mcp.http") {
+        return match mcp::run_http(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": false,
+                        "error": {
+                            "code": err.code,
+                            "message": err.message,
+                            "exitCode": err.exit_code,
+                            "details": err.details,
+                        }
+                    })
+                );
+                eprintln!("{}", err.message);
+                ExitCode::from(err.exit_code.clamp(1, 255) as u8)
+            }
+        };
     }
     if args.first().map(String::as_str) == Some("mcp") {
         return match mcp::run() {

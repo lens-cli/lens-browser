@@ -2,6 +2,7 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
+use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket, connect};
 
 use crate::error::{EXIT_FAILURE, LensError};
@@ -16,7 +17,30 @@ pub struct CdpClient {
 
 impl CdpClient {
     pub fn connect(ws_url: &str) -> Result<Self, LensError> {
-        let (socket, _) = connect(ws_url)
+        let request = ws_url
+            .into_client_request()
+            .map_err(|err| LensError::new("cdp_connect", format!("Invalid CDP endpoint URL: {err}"), EXIT_FAILURE))?;
+        let (socket, _) = connect(request)
+            .map_err(|err| LensError::new("cdp_connect", format!("CDP connect failed: {err}"), EXIT_FAILURE))?;
+        Ok(Self {
+            socket,
+            next_id: 1,
+            events: Vec::new(),
+            route_rules: Vec::new(),
+            dialog_policy: None,
+        })
+    }
+
+    pub fn connect_with_auth(ws_url: &str, bearer: Option<&str>) -> Result<Self, LensError> {
+        let mut request = ws_url
+            .into_client_request()
+            .map_err(|err| LensError::new("cdp_connect", format!("Invalid CDP endpoint URL: {err}"), EXIT_FAILURE))?;
+        if let Some(token) = bearer {
+            let value = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| LensError::new("cdp_connect", "Provider credential contains invalid header characters.", EXIT_FAILURE))?;
+            request.headers_mut().insert("authorization", value);
+        }
+        let (socket, _) = connect(request)
             .map_err(|err| LensError::new("cdp_connect", format!("CDP connect failed: {err}"), EXIT_FAILURE))?;
         Ok(Self {
             socket,

@@ -1156,3 +1156,35 @@ pub fn wait_for_network(
         thread::sleep(Duration::from_millis(80));
     }
 }
+
+pub const WEBMCP_SHIM: &str = r#"(() => {
+  const record = (context) => { window.__lensWebMcpContext = context || { tools: [] }; };
+  const holder = {
+    tools: [],
+    provideContext(context) { this.tools = Array.isArray(context && context.tools) ? context.tools : []; record(context); },
+    registerTool(tool) { if (tool && tool.name) { this.tools = this.tools.filter(existing => existing.name !== tool.name); this.tools.push(tool); } record({ tools: this.tools }); },
+    unregisterTool(name) { this.tools = this.tools.filter(existing => existing.name !== name); record({ tools: this.tools }); }
+  };
+  let target = null;
+  try { target = navigator.modelContext; } catch (_) {}
+  if (!target) {
+    try { Object.defineProperty(navigator, 'modelContext', { value: holder, configurable: true }); target = holder; } catch (_) {}
+    if (!target) {
+      try { Object.defineProperty(Navigator.prototype, 'modelContext', { get() { return holder; }, configurable: true }); target = holder; } catch (_) {}
+    }
+  }
+  if (target) {
+    const original = typeof target.provideContext === 'function' ? target.provideContext.bind(target) : null;
+    const wrapped = function(context) { record(context); if (original) { try { return original(context); } catch (_) { return undefined; } } return undefined; };
+    let patched = false;
+    try { Object.defineProperty(target, 'provideContext', { value: wrapped, configurable: true, writable: true }); patched = true; } catch (_) {}
+    if (!patched) { try { target.provideContext = wrapped; patched = true; } catch (_) {} }
+    let proto = Object.getPrototypeOf(target);
+    while (proto && !patched) {
+      if (Object.prototype.hasOwnProperty.call(proto, 'provideContext')) {
+        try { Object.defineProperty(proto, 'provideContext', { value: wrapped, configurable: true, writable: true }); patched = true; } catch (_) {}
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+  }
+})();"#;

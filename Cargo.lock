@@ -618,6 +618,7 @@ dependencies = [
  "ed25519-dalek",
  "png",
  "rand 0.8.8",
+ "rustls",
  "scrypt",
  "serde",
  "serde_json",
@@ -1341,8 +1342,11 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.10.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

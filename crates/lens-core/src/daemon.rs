@@ -308,6 +308,8 @@ struct ActiveSession {
     network_rules: Vec<Value>,
     dialog_policy: Option<Value>,
     dialogs: Vec<Value>,
+    recording_flow: Option<String>,
+    recorded_steps: Vec<Value>,
 }
 
 struct DaemonState {
@@ -562,6 +564,8 @@ fn start_lite_session(
                 network_rules: Vec::new(),
                 dialog_policy: None,
                 dialogs: Vec::new(),
+                recording_flow: None,
+                recorded_steps: Vec::new(),
             },
         );
     }
@@ -715,6 +719,8 @@ fn handle_start(
                 network_rules: Vec::new(),
                 dialog_policy: None,
                 dialogs: Vec::new(),
+                recording_flow: None,
+                recorded_steps: Vec::new(),
             },
         );
     }
@@ -1454,13 +1460,346 @@ fn recover_handoff_journal(state: &Arc<Mutex<DaemonState>>, profile: &str) -> Re
     Ok(())
 }
 
+fn record_page_step(state: &Arc<Mutex<DaemonState>>, method: &str, params: &Value) {
+    let session_id = if let Some(session) = params.get("sessionId").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+        Some(session.to_string())
+    } else if let Some(profile) = params.get("profile").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+        find_profile_session_id(state, profile).ok().flatten()
+    } else {
+        None
+    };
+    let Some(session_id) = session_id else { return };
+    let mut guard = state.lock().unwrap();
+    if let Some(active) = guard.active.get_mut(&session_id) {
+        if active.recording_flow.is_some() {
+            active
+                .recorded_steps
+                .push(json!({ "method": method, "params": params }));
+        }
+    }
+}
+
 fn handle_method(
     state: &Arc<Mutex<DaemonState>>,
     method: &str,
     params: &Value,
 ) -> Result<Value, LensError> {
     let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    if method.starts_with("page.") && params.get("noRecord").and_then(Value::as_bool) != Some(true) {
+        record_page_step(state, method, params);
+    }
     match method {
+        "flow.record" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() {
+                return Err(LensError::usage("usage", "flow.record requires a name."));
+            }
+            let (target_session_id, _endpoint, _target_id, _engine) = active_page_for_target(state, params)?;
+            let mut guard = state.lock().unwrap();
+            let active = guard
+                .active
+                .get_mut(&target_session_id)
+                .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+            active.recording_flow = Some(name.to_string());
+            active.recorded_steps.clear();
+            Ok(json!({ "name": name, "recording": true }))
+        }
+        "flow.stop" => {
+            let (target_session_id, _endpoint, _target_id, _engine) = active_page_for_target(state, params)?;
+            let (name, steps) = {
+                let mut guard = state.lock().unwrap();
+                let active = guard
+                    .active
+                    .get_mut(&target_session_id)
+                    .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+                let name = active.recording_flow.take().ok_or_else(|| {
+                    LensError::failure("flow_not_recording", "No flow is being recorded for this session.")
+                })?;
+                let steps = std::mem::take(&mut active.recorded_steps);
+                (name, steps)
+            };
+            let record = crate::flows::save_flow(&name, Value::Array(steps))?;
+            Ok(json!({
+                "name": name,
+                "recording": false,
+                "steps": record["steps"],
+                "stepCount": record["steps"].as_array().map(|items| items.len()).unwrap_or(0),
+            }))
+        }
+        "flow.list" => Ok(json!({ "flows": crate::flows::list_flows()? })),
+        "flow.show" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            Ok(json!({ "flow": crate::flows::load_flow(name)? }))
+        }
+        "flow.delete" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            crate::flows::delete_flow(name)
+        }
+        "flow.run" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let continue_on_error = params.get("continue").and_then(Value::as_bool).unwrap_or(false);
+            let flow = crate::flows::load_flow(name)?;
+            let steps = flow
+                .get("steps")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let override_profile = params.get("profile").and_then(Value::as_str);
+            let override_session = params.get("sessionId").and_then(Value::as_str);
+            let mut results = Vec::new();
+            let mut passed = 0u64;
+            let mut failed = 0u64;
+            for (index, step) in steps.iter().enumerate() {
+                let step_method = step.get("method").and_then(Value::as_str).unwrap_or("");
+                let mut step_params = step.get("params").cloned().unwrap_or(json!({}));
+                if let Some(object) = step_params.as_object_mut() {
+                    if override_profile.is_some() || override_session.is_some() {
+                        object.remove("profile");
+                        object.remove("sessionId");
+                        if let Some(session) = override_session {
+                            object.insert("sessionId".to_string(), json!(session));
+                        } else if let Some(profile) = override_profile {
+                            object.insert("profile".to_string(), json!(profile));
+                        }
+                    }
+                    object.insert("noRecord".to_string(), json!(true));
+                }
+                match handle_method(state, step_method, &step_params) {
+                    Ok(value) => {
+                        passed += 1;
+                        results.push(json!({
+                            "index": index,
+                            "method": step_method,
+                            "ok": true,
+                            "result": value,
+                        }));
+                    }
+                    Err(err) => {
+                        failed += 1;
+                        results.push(json!({
+                            "index": index,
+                            "method": step_method,
+                            "ok": false,
+                            "error": { "code": err.code, "message": err.message, "details": err.details },
+                        }));
+                        if !continue_on_error {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(json!({
+                "name": name,
+                "total": steps.len(),
+                "passed": passed,
+                "failed": failed,
+                "stoppedEarly": results.len() < steps.len(),
+                "results": results,
+            }))
+        }
+        "batch.text" => {
+            let urls: Vec<String> = params
+                .get("urls")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let fail_fast = params.get("failFast").and_then(Value::as_bool).unwrap_or(false);
+            let endpoint = ensure_lite_engine_endpoint(state)?;
+            let mut results = Vec::new();
+            let mut passed = 0u64;
+            let mut failed = 0u64;
+            for (index, url) in urls.iter().enumerate() {
+                let item: Result<(String, String), LensError> = (|| {
+                    let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+                    let created = cdp.send(
+                        "Target.createTarget",
+                        json!({ "url": "about:blank", "tenant": "batch", "timeoutMs": 5000 }),
+                        None,
+                    )?;
+                    let target_id = created
+                        .get("targetId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| LensError::failure("engine_error", "Lite engine did not return targetId."))?
+                        .to_string();
+                    let attached = cdp.send(
+                        "Target.attachToTarget",
+                        json!({ "targetId": target_id, "flatten": true }),
+                        None,
+                    )?;
+                    let page_session = attached
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| LensError::failure("engine_error", "Lite engine did not return sessionId."))?
+                        .to_string();
+                    let outcome = (|| -> Result<(String, String), LensError> {
+                        let _ = cdp.send("Page.enable", json!({}), Some(&page_session));
+                        cdp.send("Page.navigate", json!({ "url": url }), Some(&page_session))?;
+                        let text = cdp.send("LP.getText", json!({}), Some(&page_session))?["text"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        let title = cdp.evaluate(&page_session, "document.title")?.as_str().unwrap_or("").to_string();
+                        Ok((title, text))
+                    })();
+                    let _ = cdp.send("Target.closeTarget", json!({ "targetId": target_id }), None);
+                    cdp.close();
+                    outcome
+                })();
+                match item {
+                    Ok((title, text)) => {
+                        passed += 1;
+                        results.push(json!({
+                            "index": index,
+                            "url": crate::redaction::redact_url(url),
+                            "ok": true,
+                            "engine": "lite",
+                            "title": title,
+                            "text": text,
+                        }));
+                    }
+                    Err(err) => {
+                        failed += 1;
+                        results.push(json!({
+                            "index": index,
+                            "url": crate::redaction::redact_url(url),
+                            "ok": false,
+                            "engine": "lite",
+                            "error": { "code": err.code, "message": err.message },
+                        }));
+                        if fail_fast {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(json!({
+                "total": urls.len(),
+                "processed": results.len(),
+                "passed": passed,
+                "failed": failed,
+                "failFast": fail_fast,
+                "isolated": true,
+                "results": results,
+            }))
+        }
+        "adapter.load" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", "adapter.load requires a config file path."));
+            }
+            crate::adapters::load_adapter(std::path::Path::new(path))
+        }
+        "adapter.list" => Ok(json!({ "adapters": crate::adapters::list_adapters()? })),
+        "adapter.remove" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            crate::adapters::remove_adapter(name)
+        }
+        "adapter.smoke" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            crate::adapters::smoke_adapter(name)
+        }
+        "adapter.call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let command = params.get("command").and_then(Value::as_str).unwrap_or("");
+            if command.is_empty() {
+                return Err(LensError::usage("usage", "adapter.call requires a command."));
+            }
+            let call_params = params.get("params").cloned().unwrap_or(json!({}));
+            let session_id = params.get("sessionId").and_then(Value::as_str);
+            crate::adapters::call_adapter(name, command, &call_params, session_id)
+        }
+        "plugin.load" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", "plugin.load requires a path."));
+            }
+            crate::plugins::load_plugin(std::path::Path::new(path))
+        }
+        "plugin.list" => Ok(json!({ "plugins": crate::plugins::list_plugins()? })),
+        "plugin.run" => {
+            let plugin = params.get("plugin").and_then(Value::as_str).unwrap_or("");
+            let command = params.get("command").and_then(Value::as_str).unwrap_or("");
+            let input = params.get("input").cloned().unwrap_or(Value::Null);
+            let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5000);
+            crate::plugins::run_plugin_command(plugin, command, &input, timeout_ms)
+        }
+        "webmcp.tools" => {
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "webmcp.tools")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let script = r#"(() => {
+  const context = window.__lensWebMcpContext || {};
+  const tools = Array.isArray(context.tools) ? context.tools.map(tool => ({
+    name: tool.name,
+    description: tool.description || '',
+    inputSchema: tool.inputSchema || { type: 'object', properties: {} },
+    permissions: Array.isArray(tool.permissions) ? tool.permissions : [],
+  })) : [];
+  return JSON.stringify({ available: tools.length > 0, tools });
+})()"#;
+            let raw = cdp.evaluate(&page_session, script)?;
+            cdp.close();
+            let value: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({ "available": false, "tools": [] }));
+            Ok(json!({
+                "sessionId": session_id,
+                "protocol": "webmcp-0.1",
+                "available": value["available"],
+                "tools": crate::redaction::redact_json(&value["tools"]),
+            }))
+        }
+        "webmcp.call" => {
+            let tool_name = params.get("tool").and_then(Value::as_str).unwrap_or("");
+            if tool_name.is_empty() {
+                return Err(LensError::usage("usage", "webmcp.call requires a tool name."));
+            }
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "webmcp.call")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let script = format!(
+                r#"(async () => {{
+  const context = window.__lensWebMcpContext || {{}};
+  const tools = Array.isArray(context.tools) ? context.tools : [];
+  const tool = tools.find(item => item && item.name === {});
+  if (!tool) return JSON.stringify({{ ok: false, reason: 'tool_not_found' }});
+  if (typeof tool.execute !== 'function') return JSON.stringify({{ ok: false, reason: 'tool_not_callable' }});
+  try {{
+    const result = await tool.execute({});
+    return JSON.stringify({{ ok: true, result: result === undefined ? null : result }});
+  }} catch (error) {{
+    return JSON.stringify({{ ok: false, reason: 'tool_error', message: String(error && error.message ? error.message : error) }});
+  }}
+}})()"#,
+                serde_json::to_string(tool_name).unwrap_or_else(|_| "\"\"".to_string()),
+                arguments
+            );
+            let raw = cdp.evaluate(&page_session, &script)?;
+            cdp.close();
+            let value: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({ "ok": false, "reason": "invalid_response" }));
+            if value.get("ok").and_then(Value::as_bool) != Some(true) {
+                let reason = value.get("reason").and_then(Value::as_str).unwrap_or("tool_error");
+                let code = match reason {
+                    "tool_not_found" => "tool_not_found",
+                    "tool_not_callable" => "tool_not_callable",
+                    _ => "tool_error",
+                };
+                return Err(LensError::new(
+                    code,
+                    format!(
+                        "WebMCP tool \"{tool_name}\" failed: {}",
+                        value.get("message").and_then(Value::as_str).unwrap_or(reason)
+                    ),
+                    EXIT_FAILURE,
+                )
+                .with_details(value));
+            }
+            Ok(json!({
+                "sessionId": session_id,
+                "tool": tool_name,
+                "result": crate::redaction::redact_json(&value["result"]),
+                "redacted": true,
+            }))
+        }
         "status" => {
             let guard = state.lock().unwrap();
             Ok(state_info(&guard))
@@ -1590,7 +1929,8 @@ fn handle_method(
                     }
                 }
             }
-            Ok(json!({ "engines": engines }))
+            let adapters = crate::adapters::list_adapters().unwrap_or_default();
+            Ok(json!({ "engines": engines, "adapters": adapters }))
         }
         "page.open" => {
             let url = params.get("url").and_then(Value::as_str).unwrap_or("");
@@ -1615,6 +1955,12 @@ fn handle_method(
                 }
                 let (rules, dialog_policy) = session_cdp_options(state, &session_id);
                 apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
+                cdp.send("Page.enable", json!({}), Some(&page_session))?;
+                cdp.send(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    json!({ "source": crate::page::WEBMCP_SHIM }),
+                    Some(&page_session),
+                )?;
                 let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
                 record_dialog_events(state, &session_id, &mut cdp);
                 cdp.close();
@@ -1635,6 +1981,12 @@ fn handle_method(
             let page_session = attach_page(&mut cdp, &target_id)?;
             let (rules, dialog_policy) = session_cdp_options(state, &session_id);
             apply_session_cdp_options(&mut cdp, &page_session, &rules, &dialog_policy)?;
+            cdp.send("Page.enable", json!({}), Some(&page_session))?;
+            cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": crate::page::WEBMCP_SHIM }),
+                Some(&page_session),
+            )?;
             let info = crate::page::open_url(&mut cdp, &page_session, url, 15_000)?;
             record_dialog_events(state, &session_id, &mut cdp);
             cdp.close();
@@ -1910,6 +2262,199 @@ fn handle_method(
             let dialogs = std::mem::take(&mut active.dialogs);
             Ok(json!({ "sessionId": session_id, "dialogs": dialogs }))
         }
+        "page.locate" => {
+            let kind = params.get("kind").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            let value = params.get("value").and_then(Value::as_str).unwrap_or("");
+            if !matches!(kind.as_str(), "role" | "text" | "label" | "css" | "xpath") {
+                return Err(LensError::usage("usage", "Locator kind must be role, text, label, css, or xpath."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.locate")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let script = r#"(() => {
+  const kind = __KIND__;
+  const value = __VALUE__;
+  const roleOf = (el) => {
+    const explicit = el.getAttribute('role');
+    if (explicit) return explicit.trim().toLowerCase();
+    const tag = el.tagName;
+    if (tag === 'BUTTON') return 'button';
+    if (tag === 'A' && el.hasAttribute('href')) return 'link';
+    if (tag === 'TEXTAREA') return 'textbox';
+    if (tag === 'SELECT') return 'combobox';
+    if (tag === 'INPUT') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'checkbox') return 'checkbox';
+      if (type === 'radio') return 'radio';
+      if (type === 'submit' || type === 'button') return 'button';
+      if (type === 'hidden') return '';
+      return 'textbox';
+    }
+    if (/^H[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'IMG' && el.hasAttribute('alt')) return 'img';
+    return '';
+  };
+  const labelOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent || el.value || '').trim().replace(/\s+/g, ' ');
+  const isVisible = (el) => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  };
+  const selectorFor = (el) => {
+    if (el.id) return '#' + CSS.escape(el.id);
+    const path = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      const tag = node.tagName.toLowerCase();
+      const parent = node.parentElement;
+      if (!parent) break;
+      if (parent.id) { path.unshift('#' + CSS.escape(parent.id)); break; }
+      const siblings = Array.from(parent.children).filter(child => child.tagName === node.tagName);
+      path.unshift(tag + ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')');
+      node = parent;
+    }
+    return path.join(' > ') || el.tagName.toLowerCase();
+  };
+  let elements = [];
+  if (kind === 'css') elements = Array.from(document.querySelectorAll(value));
+  else if (kind === 'xpath') {
+    const result = document.evaluate(value, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    for (let index = 0; index < result.snapshotLength; index += 1) {
+      const node = result.snapshotItem(index);
+      if (node && node.nodeType === 1) elements.push(node);
+    }
+  } else if (kind === 'role') {
+    const wanted = value.trim().toLowerCase();
+    elements = Array.from(document.querySelectorAll('*')).filter(el => roleOf(el) === wanted && isVisible(el));
+  } else if (kind === 'text') {
+    const wanted = value.trim().toLowerCase();
+    elements = Array.from(document.querySelectorAll('body *')).filter(el => {
+      if (!isVisible(el)) return false;
+      const name = labelOf(el).toLowerCase();
+      if (!name.includes(wanted)) return false;
+      return !Array.from(el.children).some(child => isVisible(child) && labelOf(child).toLowerCase().includes(wanted));
+    });
+  } else if (kind === 'label') {
+    const wanted = value.trim().toLowerCase();
+    elements = Array.from(document.querySelectorAll('label'))
+      .filter(label => labelOf(label).toLowerCase().includes(wanted))
+      .map(label => label.control)
+      .filter(Boolean);
+  }
+  return JSON.stringify(elements.slice(0, 50).map(el => ({
+    selector: selectorFor(el),
+    tag: el.tagName.toLowerCase(),
+    role: roleOf(el),
+    name: labelOf(el).slice(0, 160),
+  })));
+})()"#;
+            let script = script
+                .replace("__KIND__", &serde_json::to_string(&kind).unwrap_or_else(|_| String::from("\"\"")))
+                .replace("__VALUE__", &serde_json::to_string(value).unwrap_or_else(|_| String::from("\"\"")));
+            let raw = cdp.evaluate(&page_session, &script)?;
+            cdp.close();
+            let matches: Vec<Value> = serde_json::from_str(raw.as_str().unwrap_or("[]")).unwrap_or_default();
+            let mut guard = state.lock().unwrap();
+            let active = guard
+                .active
+                .get_mut(&session_id)
+                .ok_or_else(|| LensError::failure("browser_not_running", "Session is not running."))?;
+            if !active.refs.is_object() {
+                active.refs = json!({});
+            }
+            let mut indexed = Vec::new();
+            let mut next_index = 1u64;
+            for matched in matches.into_iter() {
+                let reference = loop {
+                    let candidate = format!("l{next_index}");
+                    next_index += 1;
+                    let exists = active
+                        .refs
+                        .as_object()
+                        .map(|object| object.contains_key(&candidate))
+                        .unwrap_or(false);
+                    if !exists {
+                        break candidate;
+                    }
+                };
+                if let Some(object) = active.refs.as_object_mut() {
+                    object.insert(reference.clone(), matched.clone());
+                }
+                let mut item = matched;
+                item["ref"] = json!(reference);
+                indexed.push(item);
+            }
+            Ok(json!({
+                "sessionId": session_id,
+                "kind": kind,
+                "value": crate::redaction::redact_text(value),
+                "count": indexed.len(),
+                "matches": indexed,
+            }))
+        }
+        "page.is" => {
+            let reference = params.get("ref").and_then(Value::as_str).unwrap_or("");
+            let state_name = params.get("state").and_then(Value::as_str).unwrap_or("visible").to_lowercase();
+            if reference.is_empty() {
+                return Err(LensError::usage("usage", "page.is requires a ref."));
+            }
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.is")?;
+            let selector = resolve_ref_selector(state, &session_id, reference)?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let script = format!(
+                r#"(() => {{
+  const el = document.querySelector({selector});
+  if (!el) return JSON.stringify({{ ok: false, reason: 'missing' }});
+  const state = {state_name};
+  const style = getComputedStyle(el);
+  const rect = el.getBoundingClientRect();
+  const visible = style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+  const enabled = !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+  const checked = Boolean(el.checked) || el.getAttribute('aria-checked') === 'true';
+  const editable = !el.disabled && !el.readOnly && (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable);
+  const states = {{
+    visible,
+    hidden: !visible,
+    enabled,
+    disabled: !enabled,
+    checked,
+    focused: document.activeElement === el,
+    attached: el.isConnected,
+    editable,
+  }};
+  if (!(state in states)) return JSON.stringify({{ ok: false, reason: 'unknown_state', states: Object.keys(states) }});
+  return JSON.stringify({{ ok: true, value: states[state] }});
+}})()"#,
+                selector = serde_json::to_string(&selector).unwrap_or_else(|_| String::from("\"\"")),
+                state_name = serde_json::to_string(&state_name).unwrap_or_else(|_| String::from("\"\""))
+            );
+            let raw = cdp.evaluate(&page_session, &script)?;
+            cdp.close();
+            let parsed: Value = serde_json::from_str(raw.as_str().unwrap_or("{}")).unwrap_or(json!({ "ok": false, "reason": "invalid" }));
+            if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+                let reason = parsed.get("reason").and_then(Value::as_str).unwrap_or("unknown");
+                let code = match reason {
+                    "missing" => "stale_ref",
+                    "unknown_state" => "usage",
+                    _ => "is_failed",
+                };
+                let message = if reason == "unknown_state" {
+                    "Unknown state. Use visible, hidden, enabled, disabled, checked, focused, attached, or editable.".to_string()
+                } else if reason == "missing" {
+                    "Reference is stale or missing. Take a fresh page.inspect snapshot.".to_string()
+                } else {
+                    format!("Cannot read element state: {reason}")
+                };
+                return Err(LensError::new(code, message, if code == "usage" { crate::error::EXIT_USAGE } else { EXIT_FAILURE }));
+            }
+            Ok(json!({
+                "sessionId": session_id,
+                "ref": reference,
+                "state": state_name,
+                "value": parsed["value"],
+            }))
+        }
         "page.clipboard.write" => {
             let text = params.get("text").and_then(Value::as_str).unwrap_or("");
             let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.clipboard.write")?;
@@ -2051,6 +2596,86 @@ fn handle_method(
             let result = crate::page::wait_for_network(&mut cdp, &page_session, pattern, timeout_ms)?;
             cdp.close();
             Ok(json!({ "sessionId": session_id, "pattern": pattern, "matched": result["matched"], "url": result["url"], "waitedMs": result["waitedMs"] }))
+        }
+        "page.record" => {
+            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+            if path.is_empty() {
+                return Err(LensError::usage("usage", "page.record requires a file path."));
+            }
+            let duration_ms = params.get("durationMs").and_then(Value::as_u64).unwrap_or(800).clamp(100, 10_000);
+            let max_width = params.get("maxWidth").and_then(Value::as_u64).unwrap_or(480).clamp(160, 1280) as u32;
+            let (session_id, endpoint, target_id) = chromium_page_for_target(state, params, "page.record")?;
+            let mut cdp = crate::cdp::CdpClient::connect(&endpoint)?;
+            let page_session = attach_page(&mut cdp, &target_id)?;
+            let _ = cdp.take_events();
+            cdp.send(
+                "Page.startScreencast",
+                json!({ "format": "png", "maxWidth": max_width, "everyNthFrame": 1 }),
+                Some(&page_session),
+            )?;
+            let mut frames: Vec<Vec<u8>> = Vec::new();
+            let started = Instant::now();
+            let mut drain = |cdp: &mut crate::cdp::CdpClient, frames: &mut Vec<Vec<u8>>| {
+                let events = cdp.take_events();
+                for event in events {
+                    if event.get("method").and_then(Value::as_str) == Some("Page.screencastFrame") {
+                        let params = event.get("params").cloned().unwrap_or(Value::Null);
+                        if let Some(data) = params.get("data").and_then(Value::as_str) {
+                            if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data) {
+                                frames.push(bytes);
+                            }
+                        }
+                        if let Some(frame_session) = params.get("sessionId").cloned() {
+                            let _ = cdp.send(
+                                "Page.screencastFrameAck",
+                                json!({ "sessionId": frame_session }),
+                                Some(&page_session),
+                            );
+                        }
+                    }
+                }
+            };
+            while started.elapsed() < Duration::from_millis(duration_ms) {
+                let _ = cdp.evaluate(&page_session, "0");
+                drain(&mut cdp, &mut frames);
+                thread::sleep(Duration::from_millis(40));
+            }
+            let _ = cdp.send("Page.stopScreencast", json!({}), Some(&page_session));
+            let _ = cdp.evaluate(&page_session, "0");
+            drain(&mut cdp, &mut frames);
+            if frames.is_empty() {
+                let shot = cdp.send("Page.captureScreenshot", json!({ "format": "png" }), Some(&page_session))?;
+                if let Some(data) = shot.get("data").and_then(Value::as_str) {
+                    if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data) {
+                        frames.push(bytes);
+                    }
+                }
+            }
+            cdp.close();
+            let delay_ms = if frames.len() > 1 {
+                ((duration_ms as usize / frames.len()).clamp(20, 2000)) as u16
+            } else {
+                duration_ms as u16
+            };
+            let (bytes, encoded_frames, width, height) = crate::gif::encode_animated_gif(&frames, delay_ms, max_width)?;
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(path, &bytes)?;
+            Ok(json!({
+                "sessionId": session_id,
+                "file": path,
+                "bytes": bytes.len(),
+                "frames": encoded_frames,
+                "capturedFrames": frames.len(),
+                "width": width,
+                "height": height,
+                "durationMs": duration_ms,
+                "format": "gif",
+                "playable": true,
+            }))
         }
         "page.trace" => {
             let path = params.get("path").and_then(Value::as_str).unwrap_or("");
