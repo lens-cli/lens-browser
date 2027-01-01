@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "upstreamRevision": "devtools-protocol-1.3",
+  "protocol": "cdp-subset-0.1",
+  "subset": [
+    "Browser.getVersion",
+    "Browser.close",
+    "Target.createTarget",
+    "Target.attachToTarget",
+    "Target.getTargets",
+    "Target.closeTarget",
+    "Page.enable"
+  ],
+  "vectors": [
+    {
+      "id": "target-lifecycle",
+      "steps": [
+        {
+          "call": "Browser.getVersion",
+          "expect": { "keys": ["protocolVersion", "product"], "protocolVersion": "1.3" }
+        },
+        {
+          "call": "Target.createTarget",
+          "params": { "url": "about:blank" },
+          "save": { "targetId": "targetId" },
+          "expect": { "stringKeys": ["targetId"] }
+        },
+        {
+          "call": "Target.attachToTarget",
+          "params": { "targetId": "$targetId", "flatten": true },
+          "save": { "sessionId": "sessionId" },
+          "expect": { "stringKeys": ["sessionId"] }
+        },
+        {
+          "call": "Target.getTargets",
+          "expect": { "targetContains": "$targetId" }
+        },
+        {
+          "call": "Page.enable",
+          "session": "$sessionId",
+          "expect": { "object": true }
+        },
+        {
+          "call": "Target.closeTarget",
+          "params": { "targetId": "$targetId" },
+          "expect": { "success": true }
+        },
+        {
+          "call": "Target.getTargets",
+          "retryMs": 1000,
+          "expect": { "targetMissing": "$targetId" }
+        }
+      ]
+    }
+  ]
+}

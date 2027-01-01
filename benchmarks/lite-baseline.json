@@ -1,0 +1,91 @@
+{
+  "chromiumBaseline": {
+    "medians": {
+      "cpuMs": 565,
+      "rssBytes": 717275136,
+      "wallMs": 590.07525
+    }
+  },
+  "chromiumParityVerified": true,
+  "corpus": [
+    {
+      "id": "static",
+      "path": "/static.html"
+    },
+    {
+      "id": "static-form",
+      "path": "/static-form.html"
+    }
+  ],
+  "engines": {
+    "lite": {
+      "concurrency": {
+        "n": 4,
+        "pages": [
+          {
+            "id": "static",
+            "pass": true,
+            "rssBytes": 8617984,
+            "wallMs": 20.027666999999997
+          },
+          {
+            "id": "static-form",
+            "pass": true,
+            "rssBytes": 8617984,
+            "wallMs": 19.97025
+          },
+          {
+            "id": "static",
+            "pass": true,
+            "rssBytes": 8617984,
+            "wallMs": 13.913791
+          },
+          {
+            "id": "static-form",
+            "pass": true,
+            "rssBytes": 8617984,
+            "wallMs": 13.934125
+          }
+        ],
+        "poolRssBytes": 40271872,
+        "rssBytes": {
+          "max": 8617984.0,
+          "p50": 8617984.0,
+          "p95": 8617984.0
+        },
+        "wallMs": {
+          "max": 20.027666999999997,
+          "p50": 19.97025,
+          "p95": 20.027666999999997
+        }
+      },
+      "g1": {
+        "rssP50Ratio": 0.012014892985221225,
+        "rssPass": true,
+        "rssThreshold": 0.25,
+        "wallP50Ratio": 0.03384356486736226,
+        "wallPass": true,
+        "wallThreshold": 1.5
+      },
+      "pages": [
+        {
+          "cpuMs": 10.0,
+          "id": "static",
+          "pass": true,
+          "path": "/static.html",
+          "rssBytes": 5095424,
+          "wallMs": 29.708666
+        },
+        {
+          "cpuMs": 0.0,
+          "id": "static-form",
+          "pass": true,
+          "path": "/static-form.html",
+          "rssBytes": 5210112,
+          "wallMs": 14.443959
+        }
+      ]
+    }
+  },
+  "generatedAt": "2027-01-01T07:54:48.7868Z"
+}

@@ -1,0 +1,36 @@
+{
+  "engines": {
+    "chromium": {
+      "vectors": [
+        {
+          "durationMs": 383.341708,
+          "id": "target-lifecycle",
+          "pass": true,
+          "reason": null
+        }
+      ]
+    },
+    "lite": {
+      "vectors": [
+        {
+          "durationMs": 27.249958,
+          "id": "target-lifecycle",
+          "pass": true,
+          "reason": null
+        }
+      ]
+    }
+  },
+  "generatedAt": "2027-01-01T07:52:29.755817Z",
+  "protocol": "cdp-subset-0.1",
+  "subset": [
+    "Browser.getVersion",
+    "Browser.close",
+    "Target.createTarget",
+    "Target.attachToTarget",
+    "Target.getTargets",
+    "Target.closeTarget",
+    "Page.enable"
+  ],
+  "upstreamRevision": "devtools-protocol-1.3"
+}
