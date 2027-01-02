@@ -447,15 +447,57 @@ fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
     assert!((g4.y - 50.0).abs() < 0.01, "second row y: {}", g4.y);
     assert!((g4.x - 25.0).abs() < 0.01 && (g4.width - 50.0).abs() < 0.01 && (g4.height - 10.0).abs() < 0.01, "justify-self center: {:?}", (g4.x, g4.width, g4.height));
 
-    let auto_flow = r#"<!doctype html><html><body><div style="display: grid; grid-auto-flow: column"><div>x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(auto_flow, 1), 800.0).unwrap_err();
-    assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("grid-auto-flow"), "{}", err.message);
-
-    let auto_rows = r#"<!doctype html><html><body><div style="display: grid; grid-auto-rows: 10px"><div>x</div></div></body></html>"#;
+    let auto_rows = r#"<!doctype html><html><body><div style="display: grid; grid-auto-rows: minmax(0, 1fr)"><div>x</div></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(auto_rows, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("grid-auto-rows"), "{}", err.message);
+
+    let auto_columns = r#"<!doctype html><html><body><div style="display: grid; grid-auto-columns: minmax(0, 1fr)"><div>x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(auto_columns, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("grid-auto-columns"), "{}", err.message);
+}
+
+#[test]
+fn grid_auto_flow_dense_and_auto_implicit_tracks() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #rows { display: grid; width: 200px; grid-template-columns: 100px 100px; grid-auto-rows: 30px; }
+        #cols { display: grid; width: 260px; grid-template-columns: 80px; grid-template-rows: 40px 40px; grid-auto-columns: 80px; grid-auto-flow: column; gap: 10px; }
+        #dense { display: grid; width: 150px; grid-template-columns: 50px 50px 50px; grid-auto-flow: row dense; }
+        #d1 { grid-column: span 2; height: 10px; }
+        #d2 { grid-column: span 2; height: 10px; }
+        #d3 { height: 10px; }
+    </style></head><body>
+        <div id="rows"><div id="r1"></div><div id="r2"></div><div id="r3"></div></div>
+        <div id="cols"><div id="c1"></div><div id="c2"></div><div id="c3"></div><div id="c4"></div><div id="c5"></div></div>
+        <div id="dense"><div id="d1"></div><div id="d2"></div><div id="d3"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let r1 = box_of("#r1");
+    let r2 = box_of("#r2");
+    let r3 = box_of("#r3");
+    assert!((r1.x - 0.0).abs() < 0.01 && (r2.x - 100.0).abs() < 0.01 && (r3.y - 30.0).abs() < 0.01, "auto rows placement: {:?}", (r1.x, r2.x, r3.y));
+    assert!((r1.height - 30.0).abs() < 0.01 && (r3.height - 30.0).abs() < 0.01, "auto row heights: {:?}", (r1.height, r3.height));
+    let cols_box = box_of("#cols");
+    let c1 = box_of("#c1");
+    let c2 = box_of("#c2");
+    let c3 = box_of("#c3");
+    let c4 = box_of("#c4");
+    let c5 = box_of("#c5");
+    assert!((c1.x - cols_box.x - 0.0).abs() < 0.01 && (c1.y - cols_box.y - 0.0).abs() < 0.01, "column flow c1: {:?}", (c1.x, c1.y));
+    assert!((c2.x - cols_box.x - 0.0).abs() < 0.01 && (c2.y - cols_box.y - 50.0).abs() < 0.01, "column flow c2: {:?}", (c2.x, c2.y));
+    assert!((c3.x - cols_box.x - 90.0).abs() < 0.01 && (c3.y - cols_box.y - 0.0).abs() < 0.01, "column flow c3: {:?}", (c3.x, c3.y));
+    assert!((c4.x - cols_box.x - 90.0).abs() < 0.01 && (c4.y - cols_box.y - 50.0).abs() < 0.01, "column flow c4: {:?}", (c4.x, c4.y));
+    assert!((c5.x - cols_box.x - 180.0).abs() < 0.01 && (c5.y - cols_box.y - 0.0).abs() < 0.01, "column flow c5: {:?}", (c5.x, c5.y));
+    let dense_box = box_of("#dense");
+    let d3 = box_of("#d3");
+    assert!((d3.x - dense_box.x - 100.0).abs() < 0.01 && (d3.y - dense_box.y - 0.0).abs() < 0.01, "dense placement should fill earlier gap: {:?}", (d3.x, d3.y));
 }
 
 #[test]

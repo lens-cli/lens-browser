@@ -43,6 +43,9 @@ pub struct ComputedStyle {
     pub grid_template_rows: Vec<GridTrack>,
     pub grid_template_areas: Vec<Vec<String>>,
     pub grid_area: Option<String>,
+    pub grid_auto_flow: String,
+    pub grid_auto_rows: Vec<GridTrack>,
+    pub grid_auto_columns: Vec<GridTrack>,
     pub grid_column_start: Option<i32>,
     pub grid_column_end: Option<i32>,
     pub grid_column_span: usize,
@@ -316,6 +319,9 @@ impl StyleSheet {
             grid_template_rows: Vec::new(),
             grid_template_areas: Vec::new(),
             grid_area: None,
+            grid_auto_flow: "row".to_string(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
             grid_column_start: None,
             grid_column_end: None,
             grid_column_span: 1,
@@ -725,9 +731,32 @@ impl StyleSheet {
                     Some(GridLineSpec::Span(span)) => style.grid_row_span = span,
                     None => style.unsupported = Some(format!("unsupported grid-row-end: {lower}")),
                 },
-                "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" => {
-                    if !(name == "grid-auto-flow" && lower == "row") {
-                        style.unsupported = Some(format!("unsupported CSS property: {name}: {lower}"));
+                "grid-auto-flow" => {
+                    let tokens: Vec<&str> = lower.split_whitespace().collect();
+                    match tokens.as_slice() {
+                        ["row"] => style.grid_auto_flow = "row".to_string(),
+                        ["column"] => style.grid_auto_flow = "column".to_string(),
+                        ["row", "dense"] => style.grid_auto_flow = "row dense".to_string(),
+                        ["column", "dense"] => style.grid_auto_flow = "column dense".to_string(),
+                        _ => style.unsupported = Some(format!("unsupported grid-auto-flow: {lower}")),
+                    }
+                }
+                "grid-auto-rows" => {
+                    if lower == "none" {
+                        style.grid_auto_rows.clear();
+                    } else if let Some(tracks) = parse_grid_tracks(&lower, font_size, root_font_size) {
+                        style.grid_auto_rows = tracks;
+                    } else {
+                        style.unsupported = Some(format!("unsupported grid-auto-rows: {lower}"));
+                    }
+                }
+                "grid-auto-columns" => {
+                    if lower == "none" {
+                        style.grid_auto_columns.clear();
+                    } else if let Some(tracks) = parse_grid_tracks(&lower, font_size, root_font_size) {
+                        style.grid_auto_columns = tracks;
+                    } else {
+                        style.unsupported = Some(format!("unsupported grid-auto-columns: {lower}"));
                     }
                 }
                 "margin" => {

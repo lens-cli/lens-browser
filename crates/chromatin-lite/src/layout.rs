@@ -1420,13 +1420,14 @@ impl<'a> Placer<'a> {
                     columns = columns.max(start + col_span);
                 }
             }
-            while tracks.len() < columns {
-                tracks.push(GridTrack::Auto);
-            }
+            let column_flow = container_style.grid_auto_flow.starts_with("column");
+            let dense = container_style.grid_auto_flow.contains("dense");
+            let initial_columns = columns;
+            let fit_limit = if column_flow { 64usize } else { columns };
             let mut occupied: HashSet<(usize, usize)> = HashSet::new();
             let mut placements: Vec<(usize, usize, usize, usize)> = vec![(0, 0, 1, 1); items.len()];
             let fits = |occupied: &HashSet<(usize, usize)>, row: usize, col: usize, row_span: usize, col_span: usize| -> bool {
-                if col + col_span > columns {
+                if col + col_span > fit_limit {
                     return false;
                 }
                 for dr in 0..row_span {
@@ -1461,10 +1462,10 @@ impl<'a> Placer<'a> {
                 }
                 let row = row_start.unwrap_or(0);
                 let mut col = 0;
-                while col + col_span <= columns && !fits(&occupied, row, col, row_span, col_span) {
+                while col + col_span <= fit_limit && !fits(&occupied, row, col, row_span, col_span) {
                     col += 1;
                 }
-                if col + col_span > columns {
+                if col + col_span > fit_limit {
                     return Err(LayoutFailure::unsupported("grid item span exceeds explicit columns in lite".to_string()));
                 }
                 placements[index] = (row, col, row_span, col_span);
@@ -1484,30 +1485,81 @@ impl<'a> Placer<'a> {
                 placements[index] = (row, col, row_span, col_span);
                 mark(&mut occupied, row, col, row_span, col_span);
             }
-            // Auto placement cursor (row-major sparse).
+            // Auto placement cursor.
             let mut cursor_row = 0usize;
             let mut cursor_col = 0usize;
+            let boundary_rows = if column_flow {
+                let mut boundary = container_style.grid_template_rows.len().max(area_rows_count).max(1);
+                for &(_, row_span, _, row_start) in &item_spans {
+                    boundary = boundary.max(row_span);
+                    if let Some(row) = row_start {
+                        boundary = boundary.max(row + row_span);
+                    }
+                }
+                boundary
+            } else {
+                0
+            };
             for index in 0..items.len() {
                 let (col_span, row_span, col_start, row_start) = item_spans[index];
                 if col_start.is_some() || row_start.is_some() {
                     continue;
                 }
-                if col_span > columns {
-                    return Err(LayoutFailure::unsupported("grid item span exceeds explicit columns in lite".to_string()));
+                if dense {
+                    cursor_row = 0;
+                    cursor_col = 0;
                 }
-                loop {
-                    if cursor_col + col_span > columns {
-                        cursor_col = 0;
+                if column_flow {
+                    loop {
+                        if cursor_row + row_span > boundary_rows {
+                            cursor_row = 0;
+                            cursor_col += 1;
+                        }
+                        if cursor_col + col_span > 64 {
+                            return Err(LayoutFailure::unsupported("grid item span exceeds supported columns in lite".to_string()));
+                        }
+                        if fits(&occupied, cursor_row, cursor_col, row_span, col_span) {
+                            placements[index] = (cursor_row, cursor_col, row_span, col_span);
+                            mark(&mut occupied, cursor_row, cursor_col, row_span, col_span);
+                            cursor_row += row_span;
+                            break;
+                        }
                         cursor_row += 1;
                     }
-                    if fits(&occupied, cursor_row, cursor_col, row_span, col_span) {
-                        placements[index] = (cursor_row, cursor_col, row_span, col_span);
-                        mark(&mut occupied, cursor_row, cursor_col, row_span, col_span);
-                        cursor_col += col_span;
-                        break;
+                } else {
+                    if col_span > columns {
+                        return Err(LayoutFailure::unsupported("grid item span exceeds explicit columns in lite".to_string()));
                     }
-                    cursor_col += 1;
+                    loop {
+                        if cursor_col + col_span > columns {
+                            cursor_col = 0;
+                            cursor_row += 1;
+                        }
+                        if fits(&occupied, cursor_row, cursor_col, row_span, col_span) {
+                            placements[index] = (cursor_row, cursor_col, row_span, col_span);
+                            mark(&mut occupied, cursor_row, cursor_col, row_span, col_span);
+                            cursor_col += col_span;
+                            break;
+                        }
+                        cursor_col += 1;
+                    }
                 }
+            }
+            let final_columns = placements
+                .iter()
+                .map(|(_, col, _, col_span)| col + col_span)
+                .max()
+                .unwrap_or(0);
+            columns = initial_columns.max(final_columns);
+            let base_tracks_len = tracks.len();
+            while tracks.len() < columns {
+                let index = tracks.len() - base_tracks_len;
+                let track = if container_style.grid_auto_columns.is_empty() {
+                    GridTrack::Auto
+                } else {
+                    container_style.grid_auto_columns[index % container_style.grid_auto_columns.len()].clone()
+                };
+                tracks.push(track);
             }
             let rows = placements
                 .iter()
@@ -1624,8 +1676,15 @@ impl<'a> Placer<'a> {
                 });
             }
             let mut row_tracks: Vec<GridTrack> = container_style.grid_template_rows.clone();
+            let base_rows_len = row_tracks.len();
             while row_tracks.len() < rows {
-                row_tracks.push(GridTrack::Auto);
+                let index = row_tracks.len() - base_rows_len;
+                let track = if container_style.grid_auto_rows.is_empty() {
+                    GridTrack::Auto
+                } else {
+                    container_style.grid_auto_rows[index % container_style.grid_auto_rows.len()].clone()
+                };
+                row_tracks.push(track);
             }
             row_tracks.truncate(rows);
             let mut row_heights = vec![0.0f64; rows];
