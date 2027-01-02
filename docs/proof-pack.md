@@ -115,7 +115,7 @@ Independent review 2027-01-02: @Hawk and a separate Codex read-only review both 
 | S028 threat model review | complete | @Hawk/@Latch | Independent reviews completed 2027-01-02 (@Hawk session and Codex read-only); blocking findings (`--no-sandbox`, cookie HttpOnly/domain/path, TLA/64-cap test gaps) resolved and covered by tests | Reviewed threat model linked from spec; adversarial results attached; no open blocking findings |
 | S030 proof pack completion | complete | @Hawk/@Latch | Current-scope proof pack captures every feature-level AC with reproducible commands/results; gate report signed with recommendation | All feature-level AC proofs captured; gate report signed |
 | Legacy JS oracle retirement | complete | @Latch | M0 JavaScript reference modules/tests and npm tooling removed; CI runs Rust-only | Superseded by Rust workspace tests and committed Rust baselines |
-| Lite recording format | GIF (playable) | @Latch | Pure-Rust encoder avoids external codec dependency | If WebM/MP4 required, add in-process codec and playable-file fixture |
+| Recording format (`page.record`, Chromium only) | GIF (playable) | @Latch | Lite does not implement `page.record` (returns `unsupported_capability`, exit 3); Chromium records CDP screencast frames and the core pure-Rust encoder writes animated GIF, avoiding external codec dependencies | If WebM/MP4 output is required, add an in-process codec and playable-file fixture |
 
 
 Gate summary: `docs/gate-report.md`.

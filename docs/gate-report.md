@@ -4,7 +4,7 @@ Generated: 2027-01-02. Branch `latch/m0` → `dev`.
 
 ## Written recommendation
 
-**PASS for F013 current scope.** Every surface-table operation passes on at least one advertised engine: Chromium covers the full browser surface (including WebGL and media fixtures, with SwiftShader software WebGL enabled), while the lite engine covers its documented anonymous read/interaction/rendering subset and returns explicit `unsupported_capability` outside it (callers start Chromium as a new task; no automatic migration). S028–S030 are closed with recorded adversarial evidence and independent review. Remaining scoped exceptions (lite CSS subset beyond the supported corpus, bitmap/Helvetica typography, GIF-only lite recording) have named owners, rationale, linked stories, and completion criteria in `docs/proof-pack.md`.
+**PASS for F013 current scope.** Every surface-table operation passes on at least one advertised engine: Chromium covers the full browser surface (including WebGL and media fixtures, with SwiftShader software WebGL enabled), while the lite engine covers its documented anonymous read/interaction/rendering subset and returns explicit `unsupported_capability` outside it (callers start Chromium as a new task; no automatic migration). S028–S030 are closed with recorded adversarial evidence and independent review. Remaining scoped exceptions (lite CSS subset beyond the supported corpus, bitmap/Helvetica typography, Chromium-only `page.record` animated-GIF output) have named owners, rationale, linked stories, and completion criteria in `docs/proof-pack.md`.
 
 ## Gate G1 — Lite corpus vs Chromium baseline
 
@@ -37,7 +37,7 @@ All implemented boundaries have passing tests mapped in `docs/threat-model.md` a
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. Remaining scoped exceptions with owners and completion criteria: lite CSS subset beyond the supported corpus (flex/grid/absolute/fixed/sticky/transform/float/table route to Chromium), lite typography fidelity (bitmap/Helvetica; add shaping/raster when fidelity requirements expand), and lite GIF-only recording format. S028 independent review, S030 final proof pack, S031 engine-depth evidence, module import graphs, and the Chromatin technical rename are closed.
+See `docs/proof-pack.md` "Explicit exceptions" table. Remaining scoped exceptions with owners and completion criteria: lite CSS subset beyond the supported corpus (flex/grid/absolute/fixed/sticky/transform/float/table route to Chromium), lite typography fidelity (bitmap/Helvetica; add shaping/raster when fidelity requirements expand), and Chromium-only `page.record` animated-GIF output (lite does not implement recording) format. S028 independent review, S030 final proof pack, S031 engine-depth evidence, module import graphs, and the Chromatin technical rename are closed.
 
 ## Sign-off
 

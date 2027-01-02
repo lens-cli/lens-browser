@@ -103,7 +103,7 @@ Action failures report specific causes: `element_hidden`, `element_disabled`, `e
 
 Screenshot, PDF, network, console, trace, profiler, a11y, React, WebMCP, flow/batch, and challenge outputs pass through the redaction policy: URL query secrets and sensitive headers are `[REDACTED]`, token/secret/password assignments and bearer credentials are redacted, and sensitive page fields (`input[type=password]`, `[data-sensitive]`, `[data-private]`, token-like text) are blacked out in screenshot/PDF captures.
 
-`page.record` captures CDP screencast frames and writes a playable animated GIF (`GIF89a`, loop extension, LZW-encoded frames) so recording works without external tools or codecs.
+`page.record` is Chromium-only: it captures CDP screencast frames and writes a playable animated GIF (`GIF89a`, loop extension, LZW-encoded frames) so recording works without external tools or codecs. Lite sessions do not implement `page.record` and return `unsupported_capability` (exit 3); the output format is animated GIF only (no WebM/MP4).
 
 **Flows and batch**
 - `flow.record <name>`, `flow.stop`, `flow.run <name> [--continue]`, `flow.list|show <name>|delete <name>`
