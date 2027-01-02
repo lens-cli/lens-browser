@@ -19,6 +19,18 @@ pub struct ComputedStyle {
     pub right: Option<f64>,
     pub bottom: Option<f64>,
     pub left: Option<f64>,
+    pub flex_direction: String,
+    pub flex_wrap: String,
+    pub justify_content: String,
+    pub align_items: String,
+    pub align_self: Option<String>,
+    pub flex_grow: f64,
+    pub flex_shrink: f64,
+    pub flex_basis: Option<f64>,
+    pub flex_basis_percent: Option<f64>,
+    pub gap_row: f64,
+    pub gap_column: f64,
+    pub order: i32,
     pub margin_left_auto: bool,
     pub margin_right_auto: bool,
     pub margin_top: f64,
@@ -268,6 +280,18 @@ impl StyleSheet {
             right: None,
             bottom: None,
             left: None,
+            flex_direction: "row".to_string(),
+            flex_wrap: "nowrap".to_string(),
+            justify_content: "flex-start".to_string(),
+            align_items: "stretch".to_string(),
+            align_self: None,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: None,
+            flex_basis_percent: None,
+            gap_row: 0.0,
+            gap_column: 0.0,
+            order: 0,
             margin_left_auto: false,
             margin_right_auto: false,
             margin_top: ua_mt,
@@ -292,7 +316,7 @@ impl StyleSheet {
             let lower = value.to_ascii_lowercase();
             match name.as_str() {
                 "display" => {
-                    if matches!(lower.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid" | "table" | "table-cell") {
+                    if matches!(lower.as_str(), "inline-flex" | "grid" | "inline-grid" | "table" | "table-cell") {
                         style.unsupported = Some(format!("unsupported display value: {lower}"));
                     }
                     style.display = lower;
@@ -330,6 +354,176 @@ impl StyleSheet {
                 "right" => style.right = len(&lower),
                 "bottom" => style.bottom = len(&lower),
                 "left" => style.left = len(&lower),
+                "flex-direction" => match lower.as_str() {
+                    "row" | "row-reverse" | "column" | "column-reverse" => style.flex_direction = lower,
+                    _ => style.unsupported = Some(format!("unsupported flex-direction: {lower}")),
+                },
+                "flex-wrap" => match lower.as_str() {
+                    "nowrap" | "wrap" => style.flex_wrap = lower,
+                    _ => style.unsupported = Some(format!("unsupported flex-wrap: {lower}")),
+                },
+                "justify-content" => {
+                    let normalized = match lower.as_str() {
+                        "start" | "left" => "flex-start",
+                        "end" | "right" => "flex-end",
+                        other => other,
+                    };
+                    if matches!(normalized, "flex-start" | "flex-end" | "center" | "space-between" | "space-around" | "space-evenly") {
+                        style.justify_content = normalized.to_string();
+                    } else {
+                        style.unsupported = Some(format!("unsupported justify-content: {lower}"));
+                    }
+                }
+                "align-items" => {
+                    let normalized = match lower.as_str() {
+                        "start" => "flex-start",
+                        "end" => "flex-end",
+                        other => other,
+                    };
+                    if matches!(normalized, "stretch" | "flex-start" | "flex-end" | "center") {
+                        style.align_items = normalized.to_string();
+                    } else {
+                        style.unsupported = Some(format!("unsupported align-items: {lower}"));
+                    }
+                }
+                "align-self" => {
+                    let normalized = match lower.as_str() {
+                        "auto" => {
+                            style.align_self = None;
+                            ""
+                        }
+                        "start" => "flex-start",
+                        "end" => "flex-end",
+                        other => other,
+                    };
+                    if matches!(normalized, "stretch" | "flex-start" | "flex-end" | "center") {
+                        style.align_self = Some(normalized.to_string());
+                    } else if lower != "auto" {
+                        style.unsupported = Some(format!("unsupported align-self: {lower}"));
+                    }
+                }
+                "flex-grow" => style.flex_grow = lower.parse::<f64>().ok().filter(|value| *value >= 0.0).unwrap_or(0.0),
+                "flex-shrink" => style.flex_shrink = lower.parse::<f64>().ok().filter(|value| *value >= 0.0).unwrap_or(1.0),
+                "flex-basis" => match lower.as_str() {
+                    "auto" | "content" => {
+                        style.flex_basis = None;
+                        style.flex_basis_percent = None;
+                    }
+                    _ => {
+                        style.flex_basis = len(&lower);
+                        style.flex_basis_percent = if style.flex_basis.is_none() { parse_percent(&lower) } else { None };
+                    }
+                },
+                "flex" => {
+                    let tokens: Vec<&str> = lower.split_whitespace().collect();
+                    match tokens.as_slice() {
+                        ["none"] => {
+                            style.flex_grow = 0.0;
+                            style.flex_shrink = 0.0;
+                            style.flex_basis = None;
+                            style.flex_basis_percent = None;
+                        }
+                        ["auto"] | ["initial"] => {
+                            style.flex_grow = if tokens[0] == "auto" { 1.0 } else { 0.0 };
+                            style.flex_shrink = 1.0;
+                            style.flex_basis = None;
+                            style.flex_basis_percent = None;
+                        }
+                        tokens if !tokens.is_empty() && tokens.len() <= 3 => {
+                            let mut numbers = Vec::new();
+                            let mut basis: Option<(Option<f64>, Option<f64>)> = None;
+                            let mut valid = true;
+                            for token in tokens {
+                                if let Ok(number) = token.parse::<f64>() {
+                                    if number >= 0.0 {
+                                        numbers.push(number);
+                                    } else {
+                                        valid = false;
+                                    }
+                                } else if *token == "auto" || *token == "content" {
+                                    basis = Some((None, None));
+                                } else if let Some(px) = len(token) {
+                                    basis = Some((Some(px), None));
+                                } else if let Some(percent) = parse_percent(token) {
+                                    basis = Some((None, Some(percent)));
+                                } else {
+                                    valid = false;
+                                }
+                            }
+                            if valid {
+                                if numbers.len() == 1 && tokens.len() == 1 {
+                                    style.flex_grow = numbers[0];
+                                    style.flex_shrink = 1.0;
+                                    style.flex_basis = Some(0.0);
+                                    style.flex_basis_percent = None;
+                                } else {
+                                    style.flex_grow = numbers.first().copied().unwrap_or(0.0);
+                                    style.flex_shrink = numbers.get(1).copied().unwrap_or(1.0);
+                                    if let Some((px, percent)) = basis {
+                                        style.flex_basis = px;
+                                        style.flex_basis_percent = percent;
+                                    } else {
+                                        style.flex_basis = Some(0.0);
+                                        style.flex_basis_percent = None;
+                                    }
+                                }
+                            } else {
+                                style.unsupported = Some(format!("unsupported flex shorthand: {lower}"));
+                            }
+                        }
+                        _ => style.unsupported = Some(format!("unsupported flex shorthand: {lower}")),
+                    }
+                }
+                "gap" | "row-gap" | "column-gap" => {
+                    let tokens: Vec<&str> = lower.split_whitespace().collect();
+                    let parse_gap = |token: &str| -> Option<f64> {
+                        if token == "normal" {
+                            Some(0.0)
+                        } else {
+                            len(token)
+                        }
+                    };
+                    match (name.as_str(), tokens.as_slice()) {
+                        ("gap", [one]) => {
+                            if let Some(value) = parse_gap(one) {
+                                style.gap_row = value;
+                                style.gap_column = value;
+                            } else {
+                                style.unsupported = Some(format!("unsupported gap: {lower}"));
+                            }
+                        }
+                        ("gap", [row, column]) => {
+                            if let (Some(row), Some(column)) = (parse_gap(row), parse_gap(column)) {
+                                style.gap_row = row;
+                                style.gap_column = column;
+                            } else {
+                                style.unsupported = Some(format!("unsupported gap: {lower}"));
+                            }
+                        }
+                        ("row-gap", [one]) => {
+                            if let Some(value) = parse_gap(one) {
+                                style.gap_row = value;
+                            } else {
+                                style.unsupported = Some(format!("unsupported row-gap: {lower}"));
+                            }
+                        }
+                        ("column-gap", [one]) => {
+                            if let Some(value) = parse_gap(one) {
+                                style.gap_column = value;
+                            } else {
+                                style.unsupported = Some(format!("unsupported column-gap: {lower}"));
+                            }
+                        }
+                        _ => style.unsupported = Some(format!("unsupported {name}: {lower}")),
+                    }
+                }
+                "order" => {
+                    if let Ok(value) = lower.parse::<i32>() {
+                        style.order = value;
+                    } else {
+                        style.unsupported = Some(format!("unsupported order: {lower}"));
+                    }
+                }
                 "margin" => {
                     let [top, right, bottom, left] = box_tokens(&lower);
                     style.margin_top = len(&top).unwrap_or(0.0);

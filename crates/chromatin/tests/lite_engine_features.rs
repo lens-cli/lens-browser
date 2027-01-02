@@ -59,7 +59,7 @@ fn lite_engine_js_layout_interaction_render_and_runaway_through_daemon() {
                 let body = match page {
                     "/spa" => r#"<!doctype html><html><head><title>Lite SPA</title></head><body><div id="app"></div><script>setTimeout(function(){ var p = document.createElement('p'); p.textContent = 'DAEMON_SPA_TOKEN'; document.getElementById('app').appendChild(p); }, 30);</script></body></html>"#,
                     "/interact" => r#"<!doctype html><html><head><title>Lite Interact</title><style>.hide { display: none; }</style></head><body><button id="go">Go</button><input id="name" /><p id="out">IDLE</p><p class="hide" id="secret">HIDDEN_TOKEN</p><script>document.getElementById('go').addEventListener('click', function(){ document.getElementById('out').textContent = 'CLICKED:' + document.getElementById('name').value; });</script></body></html>"#,
-                    "/unsupported" => r#"<!doctype html><html><head><style>#flex { display: flex; }</style></head><body><button id="flex">Flex</button></body></html>"#,
+                    "/unsupported" => r#"<!doctype html><html><head><style>#flex { display: grid; }</style></head><body><button id="flex">Flex</button></body></html>"#,
                     "/render" => r#"<!doctype html><html><head><title>Lite Render</title><style>body { margin: 0px; } #box { width: 120px; height: 80px; background-color: #ff0000; }</style></head><body><div id="box"></div><p>RENDER_TOKEN</p></body></html>"#,
                     "/runaway" => r#"<!doctype html><html><body><script>while (true) {}</script></body></html>"#,
                     "/module" => r#"<!doctype html><html><body><p id="out">WAIT</p><script type="module">document.getElementById('out').textContent = 'MODULE_OK';</script></body></html>"#,

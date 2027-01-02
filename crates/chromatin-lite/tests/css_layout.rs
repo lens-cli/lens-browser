@@ -315,3 +315,85 @@ fn absolute_and_fixed_positioning_anchor_to_containing_blocks() {
     let abs_node = doc.query_selector(doc.root, "#abs").unwrap();
     assert_eq!(layout.hit_test(40.0, 25.0), Some(abs_node), "hit test should hit absolute child");
 }
+
+#[test]
+fn flex_row_order_grow_align_justify_and_wrap() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #row { display: flex; width: 400px; height: 100px; gap: 10px; align-items: center; }
+        #first { order: 2; width: 50px; height: 20px; flex-grow: 1; }
+        #second { order: 1; width: 50px; height: 40px; }
+        #third { order: 0; width: 50px; height: 30px; flex-grow: 1; }
+        #between { display: flex; width: 300px; height: 100px; gap: 10px; justify-content: space-between; align-items: flex-end; }
+        #between > div { width: 50px; }
+        #b1 { height: 10px; } #b2 { height: 20px; } #b3 { height: 30px; }
+        #wrap { display: flex; width: 200px; gap: 10px; flex-wrap: wrap; }
+        #w1 { width: 80px; } #w2 { width: 80px; height: 40px; } #w3 { width: 80px; height: 15px; }
+    </style></head><body>
+        <div id="row"><div id="first"></div><div id="second"></div><div id="third"></div></div>
+        <div id="between"><div id="b1"></div><div id="b2"></div><div id="b3"></div></div>
+        <div id="wrap"><div id="w1"></div><div id="w2"></div><div id="w3"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let third = box_of("#third");
+    assert!((third.width - 165.0).abs() < 0.01 && (third.x - 0.0).abs() < 0.01, "third: {:?}", (third.x, third.width));
+    let second = box_of("#second");
+    assert!((second.width - 50.0).abs() < 0.01 && (second.x - 175.0).abs() < 0.01, "second: {:?}", (second.x, second.width));
+    let first = box_of("#first");
+    assert!((first.width - 165.0).abs() < 0.01 && (first.x - 235.0).abs() < 0.01, "first: {:?}", (first.x, first.width));
+    assert!((third.y - 35.0).abs() < 0.01 && (second.y - 30.0).abs() < 0.01 && (first.y - 40.0).abs() < 0.01, "align center y: {:?}", (third.y, second.y, first.y));
+
+    let between_y = box_of("#row").y + box_of("#row").height;
+    let b1 = box_of("#b1");
+    let b2 = box_of("#b2");
+    let b3 = box_of("#b3");
+    assert!((b1.x - 0.0).abs() < 0.01 && (b2.x - 125.0).abs() < 0.01 && (b3.x - 250.0).abs() < 0.01, "space-between x: {:?}", (b1.x, b2.x, b3.x));
+    assert_eq!((b1.y - between_y).round(), 90.0);
+    assert_eq!((b2.y - between_y).round(), 80.0);
+    assert_eq!((b3.y - between_y).round(), 70.0);
+
+    let w1 = box_of("#w1");
+    let w2 = box_of("#w2");
+    let w3 = box_of("#w3");
+    let wrap_y = box_of("#wrap").y;
+    assert!((w1.x - 0.0).abs() < 0.01 && (w2.x - 90.0).abs() < 0.01 && (w1.y - wrap_y).abs() < 0.01, "wrap line1: {:?}", (w1.x, w2.x, w1.y));
+    assert!((w3.x - 0.0).abs() < 0.01 && (w3.y - (wrap_y + 50.0)).abs() < 0.01, "wrap line2: {:?}", (w3.x, w3.y));
+    assert!((w1.height - 40.0).abs() < 0.01 && (w2.height - 40.0).abs() < 0.01, "stretch line1 heights: {:?}", (w1.height, w2.height));
+}
+
+#[test]
+fn flex_column_justify_align_and_unsupported_variants() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #column { display: flex; flex-direction: column; width: 200px; height: 160px; gap: 10px; justify-content: space-between; align-items: center; }
+        #c1 { width: 50px; height: 40px; }
+        #c2 { width: 100px; height: 40px; }
+        #c3 { width: 50px; height: 40px; }
+    </style></head><body><div id="column"><div id="c1"></div><div id="c2"></div><div id="c3"></div></div></body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap()
+    };
+    let c1 = box_of("#c1");
+    let c2 = box_of("#c2");
+    let c3 = box_of("#c3");
+    assert!((c1.y - 0.0).abs() < 0.01 && (c2.y - 60.0).abs() < 0.01 && (c3.y - 120.0).abs() < 0.01, "column justify y: {:?}", (c1.y, c2.y, c3.y));
+    assert!((c1.x - 75.0).abs() < 0.01 && (c2.x - 50.0).abs() < 0.01 && (c3.x - 75.0).abs() < 0.01, "column align center x: {:?}", (c1.x, c2.x, c3.x));
+
+    let inline_flex = r#"<!doctype html><html><body><div style="display: inline-flex; width: 10px; height: 10px"></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(inline_flex, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("inline-flex"), "{}", err.message);
+
+    let column_wrap = r#"<!doctype html><html><body><div style="display: flex; flex-direction: column; flex-wrap: wrap"><div style="height: 10px">x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(column_wrap, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("flex-wrap"), "{}", err.message);
+}
