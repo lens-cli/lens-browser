@@ -1079,3 +1079,43 @@ Promise.resolve().then(function () {
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }
+
+#[test]
+fn external_stylesheets_apply_to_extraction_and_layout() {
+    let port = serve(|request, _| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let (content_type, body) = if path == "/styles.css" {
+            ("text/css", "#secret { display: none; } #box { width: 120px; height: 40px; background-color: #00ff00; }".to_string())
+        } else if path == "/page.html" {
+            ("text/html", r#"<!doctype html><html><head><title>External CSS</title><link rel="stylesheet" href="/styles.css"></head><body><p id="secret">SECRET_TEXT</p><div id="box">BOX_TEXT</div></body></html>"#.to_string())
+        } else {
+            ("text/plain", "missing".to_string())
+        };
+        (200, vec![("Content-Type".to_string(), content_type.to_string())], body)
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/page.html") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    assert!(text.contains("BOX_TEXT"), "visible text missing: {text}");
+    assert!(!text.contains("SECRET_TEXT"), "external stylesheet display:none was not applied: {text}");
+    let _layout = cdp.send("LP.layout", json!({}), Some(&session)).unwrap();
+    let box_node = cdp.send("Runtime.evaluate", json!({ "expression": "JSON.stringify(document.getElementById('box').getBoundingClientRect())" }), Some(&session)).unwrap();
+    let rect: Value = serde_json::from_str(box_node["result"]["value"].as_str().unwrap()).unwrap();
+    assert_eq!(rect["x"], 8, "external CSS rect x: {rect}");
+    assert_eq!(rect["y"], 8, "external CSS rect y: {rect}");
+    assert_eq!(rect["width"], 120, "external CSS width not applied: {rect}");
+    assert_eq!(rect["height"], 40, "external CSS height not applied: {rect}");
+    let resized = cdp
+        .send(
+            "Runtime.evaluate",
+            json!({ "expression": "document.getElementById('box').style.width = '60px'; document.getElementById('box').getBoundingClientRect().width" }),
+            Some(&session),
+        )
+        .unwrap();
+    assert_eq!(resized["result"]["value"], 60, "style cache not invalidated by DOM mutation: {resized}");
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}

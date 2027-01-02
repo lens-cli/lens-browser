@@ -141,7 +141,23 @@ impl StyleSheet {
                 stack.push(*child);
             }
         }
+        for sheet in &doc.external_stylesheets {
+            css_text.push_str(sheet);
+            css_text.push('\n');
+        }
         Self::parse_text(&css_text)
+    }
+
+    pub fn cached(doc: &DomDocument) -> std::rc::Rc<Self> {
+        if let Some((revision, sheet)) = doc.stylesheet_cache.borrow().as_ref() {
+            if *revision == doc.style_revision {
+                return std::rc::Rc::clone(sheet);
+            }
+        }
+        let sheet = std::rc::Rc::new(Self::parse(doc));
+        doc.stylesheet_cache
+            .replace(Some((doc.style_revision, std::rc::Rc::clone(&sheet))));
+        sheet
     }
 
     pub fn parse_text(css: &str) -> Self {

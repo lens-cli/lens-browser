@@ -1,6 +1,11 @@
 use html5ever::parse_document;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::css::{ComputedStyle, StyleSheet};
 
 #[derive(Clone, Debug)]
 pub enum NodeKind {
@@ -23,6 +28,10 @@ pub struct DomDocument {
     pub nodes: Vec<DomNode>,
     pub root: usize,
     pub doctype: String,
+    pub style_revision: u64,
+    pub external_stylesheets: Vec<String>,
+    pub stylesheet_cache: RefCell<Option<(u64, Rc<StyleSheet>)>>,
+    pub computed_style_cache: RefCell<Option<(u64, Rc<HashMap<usize, ComputedStyle>>)>>,
 }
 
 fn convert_node(handle: &Handle, doc: &mut DomDocument, parent: Option<usize>) -> Option<usize> {
@@ -108,6 +117,10 @@ impl DomDocument {
             nodes: Vec::new(),
             root: 0,
             doctype: "<!DOCTYPE html>".to_string(),
+            style_revision: 0,
+            external_stylesheets: Vec::new(),
+            stylesheet_cache: RefCell::new(None),
+            computed_style_cache: RefCell::new(None),
         };
         doc.root = doc.push_node(NodeKind::Document, None);
         doc
@@ -123,6 +136,10 @@ impl DomDocument {
             nodes: Vec::new(),
             root: 0,
             doctype: String::new(),
+            style_revision: 0,
+            external_stylesheets: Vec::new(),
+            stylesheet_cache: RefCell::new(None),
+            computed_style_cache: RefCell::new(None),
         };
         let root = convert_node(&parsed.document, &mut doc, None).unwrap_or(0);
         doc.root = root;
@@ -130,6 +147,12 @@ impl DomDocument {
             doc.doctype = "<!DOCTYPE html>".to_string();
         }
         doc
+    }
+
+    pub fn touch_styles(&mut self) {
+        self.style_revision = self.style_revision.wrapping_add(1);
+        self.stylesheet_cache.replace(None);
+        self.computed_style_cache.replace(None);
     }
 
     fn push_node(&mut self, kind: NodeKind, parent: Option<usize>) -> usize {
@@ -181,6 +204,7 @@ impl DomDocument {
                 } else {
                     attrs.push((lower, value.to_string()));
                 }
+                self.touch_styles();
                 Ok(())
             }
             _ => Err("Node is not an element".to_string()),
@@ -192,6 +216,7 @@ impl DomDocument {
         match &mut self.node_mut(id).ok_or_else(|| "Invalid node handle".to_string())?.kind {
             NodeKind::Element { attrs, .. } => {
                 attrs.retain(|(key, _)| key != &lower);
+                self.touch_styles();
                 Ok(())
             }
             _ => Err("Node is not an element".to_string()),
@@ -254,6 +279,7 @@ impl DomDocument {
         if let Some(parent_node) = self.node_mut(parent) {
             parent_node.children.push(child);
         }
+        self.touch_styles();
         Ok(child)
     }
 
@@ -278,6 +304,7 @@ impl DomDocument {
         if let Some(parent_node) = self.node_mut(parent) {
             parent_node.children.insert(position, new_node);
         }
+        self.touch_styles();
         Ok(new_node)
     }
 
@@ -287,6 +314,7 @@ impl DomDocument {
             return Err("NotFoundError: node is not a child of parent".to_string());
         }
         self.detach(child);
+        self.touch_styles();
         Ok(child)
     }
 
@@ -295,6 +323,7 @@ impl DomDocument {
             return Err("Invalid node handle".to_string());
         }
         self.detach(node);
+        self.touch_styles();
         Ok(())
     }
 
@@ -329,6 +358,7 @@ impl DomDocument {
             let text_node = self.create_text(text);
             self.append_child(id, text_node)?;
         }
+        self.touch_styles();
         Ok(())
     }
 
@@ -382,6 +412,7 @@ impl DomDocument {
         if let Some(body) = find_body(&parsed.document) {
             copy_children(&body, self, parent);
         }
+        self.touch_styles();
         Ok(())
     }
 

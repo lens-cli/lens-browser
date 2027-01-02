@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::css::{ComputedStyle, StyleSheet};
+use crate::css::ComputedStyle;
 use crate::dom_arena::{DomDocument, NodeKind};
 
 fn attr(doc: &DomDocument, node: usize, name: &str) -> Option<String> {
@@ -18,7 +18,7 @@ fn node_text(doc: &DomDocument, node: usize) -> String {
 }
 
 fn style_map(doc: &DomDocument) -> HashMap<usize, ComputedStyle> {
-    StyleSheet::parse(doc).compute_tree(doc)
+    crate::layout::compute_styles(doc)
 }
 
 fn is_hidden(doc: &DomDocument, styles: &HashMap<usize, ComputedStyle>, node: usize) -> bool {

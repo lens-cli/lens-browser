@@ -102,7 +102,7 @@ fn manifest() -> Value {
         },
         "capabilities": [
             { "name": "fetch", "operations": ["navigate", "request"], "scope": "http-https" },
-            { "name": "dom", "operations": ["parse", "extract.text", "extract.links", "extract.forms", "a11y.tree"] },
+            { "name": "dom", "operations": ["parse", "extract.text", "extract.links", "extract.forms", "a11y.tree"], "constraints": { "stylesheets": "same-origin link rel=stylesheet, max 8, <=128KiB each, bounded fetch; cached parsed/computed styles invalidated on DOM mutation" } },
             { "name": "cookies", "operations": ["read", "write"] },
             { "name": "js", "operations": ["execute"], "scope": "classic-scripts-and-static-module-graphs", "constraints": { "modules": "static-imports-same-origin", "dynamicImport": "unsupported", "topLevelAwait": "unsupported", "webApis": ["dom-events", "dom-geometry", "matching", "element-from-point", "mutation-observer", "fetch", "formdata", "multipart-bodies", "xhr", "storage", "cookies", "url", "urlsearchparams", "event-customevent", "requestanimationframe", "performance", "history-pushstate"], "webgl": "unsupported", "media": "unsupported" } },
             { "name": "layout", "operations": ["compute", "hitTest", "visibility"], "scope": "supported-css-subset", "constraints": { "unsupported": ["display:inline-table", "position:sticky", "transform", "float"], "unsupportedFlex": ["flex-wrap:wrap with column-reverse"], "supportedGrid": "template columns/rows/areas, minmax()/fit-content() tracks, auto-flow row/column/dense, auto rows/columns, item line/span/area placement, gaps, alignment", "unsupportedElements": ["canvas", "video", "audio", "iframe", "object", "embed"], "imageRendering": "img/picture/svg placeholder-box-not-decoded", "tableSupport": "rows, row groups, cells, colspan, auto/grid widths; rowspan and border-collapse not modeled" } },
@@ -1043,6 +1043,65 @@ impl WorkerState {
         }
     }
 
+    fn load_external_stylesheets(&mut self) {
+        let (base_url, links) = {
+            let state = self.shared.borrow();
+            let mut links = Vec::new();
+            state.dom.walk_elements(state.dom.root, &mut |id| {
+                if state.dom.tag_name(id) == Some("link") {
+                    let rel = state.dom.attr(id, "rel").unwrap_or("").to_ascii_lowercase();
+                    if rel.split_whitespace().any(|part| part == "stylesheet") {
+                        if let Some(href) = state.dom.attr(id, "href") {
+                            let media = state.dom.attr(id, "media").unwrap_or("").to_ascii_lowercase();
+                            if !media.contains("print") {
+                                links.push(href.to_string());
+                            }
+                        }
+                    }
+                }
+            });
+            (state.url.clone(), links)
+        };
+        let Ok(base) = url::Url::parse(&base_url) else { return };
+        let started = Instant::now();
+        let mut added = false;
+        for href in links.into_iter().take(8) {
+            if started.elapsed() >= Duration::from_millis(4000) {
+                break;
+            }
+            let Ok(resolved) = base.join(href.trim()) else { continue };
+            if resolved.origin() != base.origin() || (resolved.scheme() != "http" && resolved.scheme() != "https") {
+                continue;
+            }
+            let fetched = {
+                let mut state = self.shared.borrow_mut();
+                let previous_timeout = state.http.config.timeout_ms;
+                state.http.config.timeout_ms = previous_timeout.min(2500);
+                let result = state.http.request("GET", resolved.as_str(), &[], None, true, true);
+                state.http.config.timeout_ms = previous_timeout;
+                result
+            };
+            match fetched {
+                Ok(response) => {
+                    let css = response.text();
+                    if css.len() <= 128 * 1024 {
+                        let mut state = self.shared.borrow_mut();
+                        state.dom.external_stylesheets.push(css);
+                        added = true;
+                    }
+                }
+                Err(err) => {
+                    let mut state = self.shared.borrow_mut();
+                    state.log_console("error", &format!("stylesheet {}: {}", resolved, err.message));
+                }
+            }
+        }
+        if added {
+            let mut state = self.shared.borrow_mut();
+            state.dom.touch_styles();
+        }
+    }
+
     fn collect_module_graph(&self, entry_url: &str, entry_code: &str, document_url: &str) -> Vec<chromatin_lite::js::ModuleSource> {
         const MAX_MODULES: usize = 64;
         let allowed_origin = url::Url::parse(document_url)
@@ -1224,6 +1283,7 @@ impl WorkerState {
             state.url = url;
         }
         self.js = None;
+        self.load_external_stylesheets();
         let needs_js = {
             let state = self.shared.borrow();
             page_needs_js(&state.dom)

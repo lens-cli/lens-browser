@@ -2379,8 +2379,7 @@ impl<'a> Placer<'a> {
 }
 
 pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutResult, LayoutFailure> {
-    let sheet = StyleSheet::parse(doc);
-    let styles = sheet.compute_tree(doc);
+    let styles = compute_styles(doc);
     let mut placer = Placer {
         doc,
         styles: &styles,
@@ -2498,5 +2497,14 @@ pub fn check_visibility(doc: &DomDocument, node: usize, styles: &HashMap<usize, 
 }
 
 pub fn compute_styles(doc: &DomDocument) -> HashMap<usize, ComputedStyle> {
-    StyleSheet::parse(doc).compute_tree(doc)
+    if let Some((revision, styles)) = doc.computed_style_cache.borrow().as_ref() {
+        if *revision == doc.style_revision {
+            return (**styles).clone();
+        }
+    }
+    let sheet = StyleSheet::cached(doc);
+    let styles = sheet.compute_tree(doc);
+    doc.computed_style_cache
+        .replace(Some((doc.style_revision, std::rc::Rc::new(styles.clone()))));
+    styles
 }

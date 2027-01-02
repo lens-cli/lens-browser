@@ -12,8 +12,8 @@ Captured on 2027-01-02 on branch `latch/m0` (Mac host, Chromium available). CI r
 Per-crate Rust suites (counts from latest local run):
 - `chromatin-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
 - `chromatin`: 28 integration binaries / 30 default tests + 1 ignored generator covering adapters, daemon lifecycle, engine runtime, lite sessions/features, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools, flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help, `media_webgl` (2), and `visual_parity` (ignored generator).
-- `chromatin-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `css_layout` 23, `dom` 5, `http` 12, `isolation` 8, `js` 14, unit module scanner 1 — 67 tests.
-- Total Rust tests: 142 default tests + 1 ignored visual parity generator.
+- `chromatin-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `css_layout` 23, `dom` 5, `http` 12, `isolation` 8, `js` 15, unit module scanner 1 — 68 tests.
+- Total Rust tests: 143 default tests + 1 ignored visual parity generator.
 
 ## Gate G1 — lite corpus vs Chromium baseline
 
@@ -100,8 +100,8 @@ Reproduce: `CHROMATIN_AUDIT_OUT=benchmarks/lite-page-audit.json cargo test -p ch
 - Latest refresh after image/SVG placeholder and table layout support: sample = example.com, IANA example-domains, MDN Web Docs home, Hacker News, python.org. Chromium opened 5/5; lite opened 5/5; titles matched 5/5.
 - Lite layout: **5 ok, 0 unsupported, 0 errors** (previous blockers `<img>`, `<table>`, and `<svg>` are resolved through placeholder boxes and basic table layout).
 - Text parity (word-set Jaccard vs Chromium innerText over all 5): IANA 1.0, MDN 0.7653, python.org 0.6074, example.com 0.1818, Hacker News 0.0157 (mean 0.514).
-- Text-sample diagnosis (captured `liteTextHead`/`chromiumTextHead` in the report): Hacker News parity is low because Chromium itself received the rate-limit page (`Sorry, we're not able to serve your requests this quickly`), not a lite extraction failure; example.com’s Chromium `innerText` included additional translation paragraphs absent from the lite extraction; python.org’s lite text still includes the `#nojs` fallback because external `<link rel=stylesheet>` CSS is not applied yet (lite currently reads inline `<style>` rules only).
-- Follow-ups from data: add same-origin external stylesheet loading with cached parsing/performance bounds (python.org timeouted during an unbounded prototype), continue refreshing this audit as CSS/Web APIs expand.
+- Text-sample diagnosis (captured `liteTextHead`/`chromiumTextHead` in the report): Hacker News parity is low because Chromium itself received the rate-limit page (`Sorry, we're not able to serve your requests this quickly`), not a lite extraction failure; example.com’s Chromium `innerText` included additional translation paragraphs absent from the lite extraction; python.org’s lite text still includes the `#nojs` fallback because its main linked stylesheet (~350 KiB) exceeds the 128 KiB lite external stylesheet cap; smaller same-origin linked stylesheets are now loaded and cached.
+- Follow-ups from data: raise/stream large external stylesheet handling safely (main python.org CSS exceeds the cap), continue refreshing this audit as CSS/Web APIs expand.
 
 ## S028 security matrices
 
