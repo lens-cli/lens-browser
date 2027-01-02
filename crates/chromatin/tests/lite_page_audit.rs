@@ -40,6 +40,10 @@ fn normalize_words(text: &str) -> HashSet<String> {
         .collect()
 }
 
+fn head(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect()
+}
+
 fn jaccard(a: &str, b: &str) -> f64 {
     let left = normalize_words(a);
     let right = normalize_words(b);
@@ -96,9 +100,13 @@ fn audit_lite_against_chromium_on_real_pages() {
     let profile = root.join("profile");
     fs::create_dir_all(&profile).unwrap();
 
+    let mut lite_command = Command::new(lite_binary());
+    lite_command.args(["serve", "--port", "0"]);
+    if let Some(ms) = std::env::var("CHROMATIN_AUDIT_SCRIPT_TIME_MS").ok().and_then(|value| value.parse::<u64>().ok()) {
+        lite_command.args(["--worker-script-time-ms", &ms.to_string()]);
+    }
     let mut lite_child = ChildGuard(
-        Command::new(lite_binary())
-            .args(["serve", "--port", "0"])
+        lite_command
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -135,6 +143,7 @@ fn audit_lite_against_chromium_on_real_pages() {
                         Ok(text) => {
                             lite_text = text["text"].as_str().unwrap_or("").to_string();
                             entry["liteTextLength"] = json!(lite_text.len());
+                            entry["liteTextHead"] = json!(head(&lite_text));
                         }
                         Err(err) => entry["liteTextError"] = json!(err.message),
                     }
@@ -181,6 +190,7 @@ fn audit_lite_against_chromium_on_real_pages() {
                             let chromium_title = cdp.evaluate(&session, "document.title").ok().and_then(|value| value.as_str().map(str::to_string)).unwrap_or_default();
                             entry["chromiumTitle"] = json!(chromium_title);
                             entry["chromiumTextLength"] = json!(chromium_text.len());
+                            entry["chromiumTextHead"] = json!(head(&chromium_text));
                             if entry.get("liteTitle").and_then(Value::as_str) == Some(chromium_title.as_str()) {
                                 counts["titleMatches"] = json!(counts["titleMatches"].as_u64().unwrap_or(0) + 1);
                             }

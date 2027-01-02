@@ -100,7 +100,8 @@ Reproduce: `CHROMATIN_AUDIT_OUT=benchmarks/lite-page-audit.json cargo test -p ch
 - Latest refresh after image/SVG placeholder and table layout support: sample = example.com, IANA example-domains, MDN Web Docs home, Hacker News, python.org. Chromium opened 5/5; lite opened 5/5; titles matched 5/5.
 - Lite layout: **5 ok, 0 unsupported, 0 errors** (previous blockers `<img>`, `<table>`, and `<svg>` are resolved through placeholder boxes and basic table layout).
 - Text parity (word-set Jaccard vs Chromium innerText over all 5): IANA 1.0, MDN 0.7653, python.org 0.6074, example.com 0.1818, Hacker News 0.0157 (mean 0.514).
-- Follow-ups from data: investigate low text parity on example.com/Hacker News (likely dynamic or bot/blocked Chromium content) before treating those as extraction regressions; continue refreshing this audit as CSS/Web APIs expand.
+- Text-sample diagnosis (captured `liteTextHead`/`chromiumTextHead` in the report): Hacker News parity is low because Chromium itself received the rate-limit page (`Sorry, we're not able to serve your requests this quickly`), not a lite extraction failure; example.com’s Chromium `innerText` included additional translation paragraphs absent from the lite extraction; python.org’s lite text still includes the `#nojs` fallback because external `<link rel=stylesheet>` CSS is not applied yet (lite currently reads inline `<style>` rules only).
+- Follow-ups from data: add same-origin external stylesheet loading with cached parsing/performance bounds (python.org timeouted during an unbounded prototype), continue refreshing this audit as CSS/Web APIs expand.
 
 ## S028 security matrices
 
