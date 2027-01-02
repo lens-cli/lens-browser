@@ -397,3 +397,40 @@ fn flex_column_justify_align_and_unsupported_variants() {
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("flex-wrap"), "{}", err.message);
 }
+
+#[test]
+fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #grid { display: grid; width: 320px; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        #g1 { } #g2 { height: 40px; } #g3 { }
+        #g4 { width: 50px; height: 10px; justify-self: center; }
+    </style></head><body>
+        <div id="grid"><div id="g1"></div><div id="g2"></div><div id="g3"></div><div id="g4"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let g1 = box_of("#g1");
+    let g2 = box_of("#g2");
+    let g3 = box_of("#g3");
+    let g4 = box_of("#g4");
+    assert!((g1.x - 0.0).abs() < 0.01 && (g2.x - 110.0).abs() < 0.01 && (g3.x - 220.0).abs() < 0.01, "grid columns x: {:?}", (g1.x, g2.x, g3.x));
+    assert!((g1.width - 100.0).abs() < 0.01 && (g2.width - 100.0).abs() < 0.01 && (g3.width - 100.0).abs() < 0.01, "1fr columns widths: {:?}", (g1.width, g2.width, g3.width));
+    assert!((g1.height - 40.0).abs() < 0.01 && (g2.height - 40.0).abs() < 0.01 && (g3.height - 40.0).abs() < 0.01, "grid row stretch heights: {:?}", (g1.height, g2.height, g3.height));
+    assert!((g4.y - 50.0).abs() < 0.01, "second row y: {}", g4.y);
+    assert!((g4.x - 25.0).abs() < 0.01 && (g4.width - 50.0).abs() < 0.01 && (g4.height - 10.0).abs() < 0.01, "justify-self center: {:?}", (g4.x, g4.width, g4.height));
+
+    let grid_rows = r#"<!doctype html><html><body><div style="display: grid; grid-template-rows: 100px"><div>x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(grid_rows, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("grid-template-rows"), "{}", err.message);
+
+    let spanning = r#"<!doctype html><html><body><div style="display: grid; grid-template-columns: 1fr 1fr"><div style="grid-column: span 2">x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(spanning, 1), 800.0).unwrap_err();
+    assert_eq!(err.code, "unsupported_capability");
+    assert!(err.message.contains("grid-column"), "{}", err.message);
+}

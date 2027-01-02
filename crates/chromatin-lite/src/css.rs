@@ -2,6 +2,14 @@ use std::collections::HashMap;
 
 use crate::dom_arena::{DomDocument, NodeKind};
 
+#[derive(Clone, Debug)]
+pub enum GridTrack {
+    Px(f64),
+    Fr(f64),
+    Percent(f64),
+    Auto,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ComputedStyle {
     pub display: String,
@@ -31,6 +39,9 @@ pub struct ComputedStyle {
     pub gap_row: f64,
     pub gap_column: f64,
     pub order: i32,
+    pub grid_template_columns: Vec<GridTrack>,
+    pub justify_items: String,
+    pub justify_self: Option<String>,
     pub margin_left_auto: bool,
     pub margin_right_auto: bool,
     pub margin_top: f64,
@@ -292,6 +303,9 @@ impl StyleSheet {
             gap_row: 0.0,
             gap_column: 0.0,
             order: 0,
+            grid_template_columns: Vec::new(),
+            justify_items: "stretch".to_string(),
+            justify_self: None,
             margin_left_auto: false,
             margin_right_auto: false,
             margin_top: ua_mt,
@@ -316,7 +330,7 @@ impl StyleSheet {
             let lower = value.to_ascii_lowercase();
             match name.as_str() {
                 "display" => {
-                    if matches!(lower.as_str(), "inline-flex" | "grid" | "inline-grid" | "table" | "table-cell") {
+                    if matches!(lower.as_str(), "inline-flex" | "inline-grid" | "table" | "table-cell") {
                         style.unsupported = Some(format!("unsupported display value: {lower}"));
                     }
                     style.display = lower;
@@ -524,6 +538,112 @@ impl StyleSheet {
                         style.unsupported = Some(format!("unsupported order: {lower}"));
                     }
                 }
+                "grid-template-columns" => {
+                    if lower == "none" {
+                        style.grid_template_columns.clear();
+                    } else if let Some(tracks) = parse_grid_tracks(&lower, font_size, root_font_size) {
+                        style.grid_template_columns = tracks;
+                    } else {
+                        style.unsupported = Some(format!("unsupported grid-template-columns: {lower}"));
+                    }
+                }
+                "justify-items" => {
+                    let normalized = match lower.as_str() {
+                        "start" | "left" => "flex-start",
+                        "end" | "right" => "flex-end",
+                        other => other,
+                    };
+                    if matches!(normalized, "stretch" | "flex-start" | "flex-end" | "center") {
+                        style.justify_items = normalized.to_string();
+                    } else {
+                        style.unsupported = Some(format!("unsupported justify-items: {lower}"));
+                    }
+                }
+                "justify-self" => {
+                    let normalized = match lower.as_str() {
+                        "auto" => {
+                            style.justify_self = None;
+                            ""
+                        }
+                        "start" | "left" => "flex-start",
+                        "end" | "right" => "flex-end",
+                        other => other,
+                    };
+                    if matches!(normalized, "stretch" | "flex-start" | "flex-end" | "center") {
+                        style.justify_self = Some(normalized.to_string());
+                    } else if lower != "auto" {
+                        style.unsupported = Some(format!("unsupported justify-self: {lower}"));
+                    }
+                }
+                "place-items" => {
+                    let tokens: Vec<&str> = lower.split_whitespace().collect();
+                    let parse_item_align = |token: &str| -> Option<&'static str> {
+                        match token {
+                            "start" => Some("flex-start"),
+                            "end" => Some("flex-end"),
+                            "stretch" => Some("stretch"),
+                            "center" => Some("center"),
+                            _ => None,
+                        }
+                    };
+                    match tokens.as_slice() {
+                        [one] => {
+                            if let Some(value) = parse_item_align(one) {
+                                style.align_items = value.to_string();
+                                style.justify_items = value.to_string();
+                            } else {
+                                style.unsupported = Some(format!("unsupported place-items: {lower}"));
+                            }
+                        }
+                        [align, justify] => {
+                            if let (Some(align), Some(justify)) = (parse_item_align(align), parse_item_align(justify)) {
+                                style.align_items = align.to_string();
+                                style.justify_items = justify.to_string();
+                            } else {
+                                style.unsupported = Some(format!("unsupported place-items: {lower}"));
+                            }
+                        }
+                        _ => style.unsupported = Some(format!("unsupported place-items: {lower}")),
+                    }
+                }
+                "place-self" => {
+                    let tokens: Vec<&str> = lower.split_whitespace().collect();
+                    let parse_item_align = |token: &str| -> Option<&'static str> {
+                        match token {
+                            "start" => Some("flex-start"),
+                            "end" => Some("flex-end"),
+                            "stretch" => Some("stretch"),
+                            "center" => Some("center"),
+                            _ => None,
+                        }
+                    };
+                    match tokens.as_slice() {
+                        [one] => {
+                            if let Some(value) = parse_item_align(one) {
+                                style.align_self = Some(value.to_string());
+                                style.justify_self = Some(value.to_string());
+                            } else {
+                                style.unsupported = Some(format!("unsupported place-self: {lower}"));
+                            }
+                        }
+                        [align, justify] => {
+                            if let (Some(align), Some(justify)) = (parse_item_align(align), parse_item_align(justify)) {
+                                style.align_self = Some(align.to_string());
+                                style.justify_self = Some(justify.to_string());
+                            } else {
+                                style.unsupported = Some(format!("unsupported place-self: {lower}"));
+                            }
+                        }
+                        _ => style.unsupported = Some(format!("unsupported place-self: {lower}")),
+                    }
+                }
+                "grid-template-rows" | "grid-template-areas" | "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" | "grid-column" | "grid-row" | "grid-area" => {
+                    if !(matches!(name.as_str(), "grid-template-rows" | "grid-template-areas") && lower == "none")
+                        && !(name == "grid-auto-flow" && lower == "row")
+                    {
+                        style.unsupported = Some(format!("unsupported CSS property: {name}: {lower}"));
+                    }
+                }
                 "margin" => {
                     let [top, right, bottom, left] = box_tokens(&lower);
                     style.margin_top = len(&top).unwrap_or(0.0);
@@ -620,6 +740,71 @@ pub fn parse_px(value: &str) -> Option<f64> {
         return Some(0.0);
     }
     None
+}
+
+fn split_css_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    for ch in value.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ch if ch.is_whitespace() && depth == 0 => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn parse_grid_track(token: &str, font_size: f64, root_font_size: f64) -> Option<GridTrack> {
+    let token = token.trim().to_ascii_lowercase();
+    if token == "auto" {
+        return Some(GridTrack::Auto);
+    }
+    if let Some(number) = token.strip_suffix("fr") {
+        return number.trim().parse::<f64>().ok().filter(|value| *value >= 0.0).map(GridTrack::Fr);
+    }
+    if let Some(percent) = parse_percent(&token) {
+        return Some(GridTrack::Percent(percent.max(0.0)));
+    }
+    parse_length(&token, font_size, root_font_size).map(GridTrack::Px)
+}
+
+fn parse_grid_tracks(value: &str, font_size: f64, root_font_size: f64) -> Option<Vec<GridTrack>> {
+    let mut tracks = Vec::new();
+    for token in split_css_tokens(value) {
+        if let Some(inner) = token.strip_prefix("repeat(").and_then(|rest| rest.strip_suffix(')')) {
+            let (count, track) = inner.split_once(',')?;
+            let count = count.trim().parse::<usize>().ok()?;
+            if count == 0 || count > 64 {
+                return None;
+            }
+            let track = parse_grid_track(track.trim(), font_size, root_font_size)?;
+            for _ in 0..count {
+                tracks.push(track.clone());
+            }
+        } else {
+            tracks.push(parse_grid_track(&token, font_size, root_font_size)?);
+        }
+        if tracks.len() > 64 {
+            return None;
+        }
+    }
+    if tracks.is_empty() { None } else { Some(tracks) }
 }
 
 pub fn parse_length(value: &str, font_size: f64, root_font_size: f64) -> Option<f64> {

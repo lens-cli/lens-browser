@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::css::{ComputedStyle, StyleSheet};
+use crate::css::{ComputedStyle, GridTrack, StyleSheet};
 use crate::dom_arena::{DomDocument, NodeKind};
 
 #[derive(Clone, Debug)]
@@ -296,6 +296,9 @@ impl<'a> Placer<'a> {
     ) -> Result<f64, LayoutFailure> {
         if style.display == "flex" {
             return self.layout_flex_container(node, style, available_width, cursor, line, parent_x, viewport_width);
+        }
+        if style.display == "grid" {
+            return self.layout_grid_container(node, style, available_width, cursor, line, parent_x, viewport_width);
         }
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
@@ -1083,6 +1086,276 @@ impl<'a> Placer<'a> {
             pos += outer_h + entry.margins.2 + entry.margins.3 + container_style.gap_row + extra_gap;
         }
         Ok(extent)
+    }
+
+    fn layout_grid_container(
+        &mut self,
+        node: usize,
+        style: ComputedStyle,
+        available_width: f64,
+        cursor: &mut (f64, f64),
+        line: &mut (f64, f64),
+        parent_x: f64,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        let visible = style.visibility != "hidden" && style.visibility != "collapse";
+        let item_start = self.items.len();
+        let relative_dx = if style.position == "relative" {
+            style.left.or_else(|| style.right.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let relative_dy = if style.position == "relative" {
+            style.top.or_else(|| style.bottom.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let border = style.border_width;
+        let extras_w = style.padding_left + style.padding_right + 2.0 * border;
+        let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
+        let border_box = style.box_sizing == "border-box";
+        if line.1 > 0.0 {
+            cursor.1 += line.1.max(style.font_size * 1.2);
+            cursor.0 = parent_x;
+            *line = (0.0, 0.0);
+        }
+        let mut margin_left = style.margin_left;
+        let margin_right = style.margin_right;
+        let explicit_width = style.width.or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+        let mut content_width = match explicit_width {
+            Some(width) if border_box => (width - extras_w).max(0.0),
+            Some(width) => width.max(0.0),
+            None => (available_width - margin_left - margin_right - extras_w).max(0.0),
+        };
+        if let Some(limit) = style.max_width.or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0)) {
+            let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
+            content_width = content_width.min(max_content);
+        }
+        let outer_width = content_width + extras_w;
+        if style.margin_left_auto || style.margin_right_auto {
+            let remaining = (available_width - outer_width - margin_left - margin_right).max(0.0);
+            match (style.margin_left_auto, style.margin_right_auto) {
+                (true, true) => margin_left = remaining / 2.0,
+                (true, false) => margin_left = remaining,
+                (false, _) => {}
+            }
+        }
+        let x = parent_x + margin_left;
+        let y = cursor.1 + style.margin_top;
+        let inner_x = x + border + style.padding_left;
+        let inner_y = y + border + style.padding_top;
+        let explicit_content_height = match style.height {
+            Some(height) if border_box => Some((height - extras_h).max(0.0)),
+            Some(height) => Some(height.max(0.0)),
+            None => None,
+        };
+        let positioned = style.position != "static";
+        if positioned {
+            self.containing_blocks.push((
+                x + border,
+                y + border,
+                (outer_width - 2.0 * border).max(0.0),
+                explicit_content_height.map(|height| height + style.padding_top + style.padding_bottom).unwrap_or(0.0),
+            ));
+        }
+        self.record_box(node, x, y, outer_width, style.height.unwrap_or(0.0), visible);
+        let used_content_height = self.layout_grid_children(node, &style, inner_x, inner_y, content_width, explicit_content_height, visible, viewport_width)?;
+        if positioned {
+            self.containing_blocks.pop();
+        }
+        let content_height = explicit_content_height.unwrap_or(used_content_height);
+        let height = content_height + extras_h;
+        if let Some(entry) = self.boxes.get_mut(&node) {
+            entry.3 = height;
+        }
+        for item in self.items.iter_mut().rev() {
+            if item.node == node && item.text.is_none() {
+                item.height = height;
+                break;
+            }
+        }
+        cursor.0 = parent_x;
+        cursor.1 = y + height + style.margin_bottom;
+        *line = (0.0, 0.0);
+        self.apply_relative_offset(item_start, relative_dx, relative_dy);
+        Ok(outer_width)
+    }
+
+    fn layout_grid_children(
+        &mut self,
+        node: usize,
+        container_style: &ComputedStyle,
+        content_x: f64,
+        content_y: f64,
+        content_width: f64,
+        explicit_content_height: Option<f64>,
+        _container_visible: bool,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        let (items, absolute_children) = self.collect_flex_items(node, container_style);
+        let mut used = explicit_content_height.unwrap_or(0.0);
+        if !items.is_empty() {
+            let tracks: Vec<GridTrack> = if container_style.grid_template_columns.is_empty() {
+                vec![GridTrack::Auto]
+            } else {
+                container_style.grid_template_columns.clone()
+            };
+            let columns = tracks.len().max(1);
+            let column_gap = container_style.gap_column;
+            let row_gap = container_style.gap_row;
+            let gaps_width = if columns > 1 { column_gap * (columns - 1) as f64 } else { 0.0 };
+            let mut column_widths = vec![0.0f64; columns];
+            let mut total_fr = 0.0;
+            let mut fixed_sum = 0.0;
+            let mut auto_columns = Vec::new();
+            for (index, track) in tracks.iter().enumerate() {
+                match track {
+                    GridTrack::Px(value) => {
+                        column_widths[index] = value.max(0.0);
+                        fixed_sum += value.max(0.0);
+                    }
+                    GridTrack::Percent(percent) => {
+                        let value = (content_width * percent / 100.0).max(0.0);
+                        column_widths[index] = value;
+                        fixed_sum += value;
+                    }
+                    GridTrack::Fr(weight) => {
+                        total_fr += weight.max(0.0);
+                    }
+                    GridTrack::Auto => auto_columns.push(index),
+                }
+            }
+            if !auto_columns.is_empty() {
+                let mut intrinsic = vec![0.0f64; auto_columns.len()];
+                for (item_index, item) in items.iter().enumerate() {
+                    let col = item_index % columns;
+                    if let Some(position) = auto_columns.iter().position(|&index| index == col) {
+                        let (extras_w, _) = Self::flex_item_extras(item);
+                        let (m_left, m_right, _, _) = Self::flex_item_margins(item);
+                        intrinsic[position] = intrinsic[position]
+                            .max(self.flex_intrinsic_content_width(item) + extras_w + m_left + m_right);
+                    }
+                }
+                for (position, &col) in auto_columns.iter().enumerate() {
+                    column_widths[col] = intrinsic[position];
+                    fixed_sum += intrinsic[position];
+                }
+            }
+            let remaining = (content_width - gaps_width - fixed_sum).max(0.0);
+            if total_fr > 0.0 {
+                for (index, track) in tracks.iter().enumerate() {
+                    if let GridTrack::Fr(weight) = track {
+                        column_widths[index] = remaining * (weight.max(0.0) / total_fr);
+                    }
+                }
+            } else if !auto_columns.is_empty() && remaining > 0.0 {
+                let share = remaining / auto_columns.len() as f64;
+                for &col in &auto_columns {
+                    column_widths[col] += share;
+                }
+            }
+            let rows = (items.len() + columns - 1) / columns;
+            struct GridCell {
+                content_w: f64,
+                outer_w: f64,
+                content_h: Option<f64>,
+                outer_h: f64,
+                justify: String,
+                align: String,
+                margins: (f64, f64, f64, f64),
+                extras_h: f64,
+            }
+            let mut cells: Vec<GridCell> = Vec::with_capacity(items.len());
+            let mut row_heights = vec![0.0f64; rows];
+            for (item_index, item) in items.iter().enumerate() {
+                let col = item_index % columns;
+                let row = item_index / columns;
+                let col_width = column_widths[col];
+                let (extras_w, extras_h) = Self::flex_item_extras(item);
+                let margins = Self::flex_item_margins(item);
+                let justify = item.style.justify_self.as_deref().unwrap_or(container_style.justify_items.as_str()).to_string();
+                let align = item.style.align_self.as_deref().unwrap_or(container_style.align_items.as_str()).to_string();
+                let content_w = if let Some(explicit) = self.flex_item_content_width(item, content_width) {
+                    explicit
+                } else if justify == "stretch" {
+                    ((col_width - margins.0 - margins.1).max(0.0) - extras_w).max(0.0)
+                } else {
+                    let mut width = self.flex_intrinsic_content_width(item);
+                    if let Some(limit) = item.style.max_width.or_else(|| item.style.max_width_percent.map(|percent| content_width * percent / 100.0)) {
+                        let border_box = item.style.box_sizing == "border-box";
+                        let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
+                        width = width.min(max_content);
+                    }
+                    width
+                };
+                let outer_w = content_w + extras_w;
+                let explicit_h = self.flex_item_content_height(item);
+                let outer_h = if let Some(height) = explicit_h {
+                    height + extras_h
+                } else {
+                    self.measure_flex_item_height(item, content_w, None, viewport_width)?
+                };
+                row_heights[row] = row_heights[row].max(outer_h + margins.2 + margins.3);
+                cells.push(GridCell { content_w, outer_w, content_h: explicit_h, outer_h, justify, align, margins, extras_h });
+            }
+            let gaps_height = if rows > 1 { row_gap * (rows - 1) as f64 } else { 0.0 };
+            let total_height: f64 = row_heights.iter().sum::<f64>() + gaps_height;
+            if let Some(height) = explicit_content_height {
+                if rows > 0 && height > total_height {
+                    let extra = (height - total_height) / rows as f64;
+                    for row_height in &mut row_heights {
+                        *row_height += extra;
+                    }
+                }
+            }
+            let mut row_y = 0.0;
+            for row in 0..rows {
+                let row_height = row_heights[row];
+                let mut col_x = 0.0;
+                for col in 0..columns {
+                    let item_index = row * columns + col;
+                    if item_index >= items.len() {
+                        break;
+                    }
+                    let item = &items[item_index];
+                    let cell = &cells[item_index];
+                    let x_offset = match cell.justify.as_str() {
+                        "center" => cell.margins.0 + ((column_widths[col] - cell.margins.0 - cell.margins.1 - cell.outer_w) / 2.0).max(0.0),
+                        "flex-end" => cell.margins.0 + (column_widths[col] - cell.margins.0 - cell.margins.1 - cell.outer_w).max(0.0),
+                        _ => cell.margins.0,
+                    };
+                    let y_offset = match cell.align.as_str() {
+                        "center" => cell.margins.2 + ((row_height - cell.margins.2 - cell.margins.3 - cell.outer_h) / 2.0).max(0.0),
+                        "flex-end" => cell.margins.2 + (row_height - cell.margins.2 - cell.margins.3 - cell.outer_h).max(0.0),
+                        _ => cell.margins.2,
+                    };
+                    let (content_h, use_outer_h) = if cell.align == "stretch" && cell.content_h.is_none() {
+                        let content_h = (row_height - cell.margins.2 - cell.margins.3 - cell.extras_h).max(0.0);
+                        (Some(content_h), content_h + cell.extras_h)
+                    } else {
+                        (cell.content_h, cell.outer_h)
+                    };
+                    let _ = use_outer_h;
+                    let x = content_x + col_x + x_offset;
+                    let y = content_y + row_y + y_offset;
+                    if item.is_text {
+                        let parent = self.doc.node(item.node).and_then(|node| node.parent).unwrap_or(self.doc.root);
+                        self.record_text(item.node, parent, &item.text, x, y, cell.content_w, content_h.unwrap_or(cell.outer_h), true);
+                    } else {
+                        self.place_flex_child(item, cell.content_w, content_h, x, y, viewport_width)?;
+                    }
+                    col_x += column_widths[col] + column_gap;
+                }
+                row_y += row_height + row_gap;
+            }
+            let used_total = row_heights.iter().sum::<f64>() + gaps_height;
+            used = explicit_content_height.unwrap_or(used_total);
+        }
+        for child in absolute_children {
+            let style = self.style(child).clone();
+            self.layout_out_of_flow(child, &style, (content_x, content_y), viewport_width)?;
+        }
+        Ok(used)
     }
 
     fn apply_relative_offset(&mut self, item_start: usize, dx: f64, dy: f64) {
