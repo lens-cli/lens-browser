@@ -103,6 +103,7 @@ fn default_background(tag: &str) -> Option<(u8, u8, u8, u8)> {
     match tag {
         "button" => Some((239, 239, 239, 255)),
         "input" | "textarea" | "select" => Some((255, 255, 255, 255)),
+        "img" => Some((238, 238, 238, 255)),
         _ => None,
     }
 }
@@ -214,6 +215,8 @@ pub fn render_png(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
             stroke(&mut buffer, width, height, item.x, item.y, item.width, item.height, color);
         } else if matches!(item.tag.as_str(), "button" | "input" | "textarea" | "select") {
             stroke(&mut buffer, width, height, item.x, item.y, item.width, item.height, (118, 118, 118, 255));
+        } else if item.tag == "img" {
+            stroke(&mut buffer, width, height, item.x, item.y, item.width, item.height, (180, 180, 180, 255));
         }
     }
     for (x, y, w, h) in &overlays {
@@ -326,6 +329,14 @@ pub fn render_pdf(doc: &DomDocument, viewport_width: f64) -> Result<(Vec<u8>, us
         } else if matches!(item.tag.as_str(), "button" | "input" | "textarea" | "select") {
             content.push_str(&format!(
                 "0.4630 0.4630 0.4630 RG 1 w {:.2} {:.2} {:.2} {:.2} re S\n",
+                item.x + 0.5,
+                to_pdf_y(item.y, item.height) + 0.5,
+                (item.width - 1.0).max(0.0),
+                (item.height - 1.0).max(0.0)
+            ));
+        } else if item.tag == "img" {
+            content.push_str(&format!(
+                "0.7059 0.7059 0.7059 RG 1 w {:.2} {:.2} {:.2} {:.2} re S\n",
                 item.x + 0.5,
                 to_pdf_y(item.y, item.height) + 0.5,
                 (item.width - 1.0).max(0.0),

@@ -352,14 +352,11 @@ impl StyleSheet {
             text_align: parent.map(|value| value.text_align.clone()).unwrap_or_else(|| "left".to_string()),
             unsupported: None,
         };
-        if matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "caption") {
-            style.unsupported = Some(format!("unsupported element <{tag}> for lite layout; use Chromium"));
-        }
         for (_, _, name, value) in declarations {
             let lower = value.to_ascii_lowercase();
             match name.as_str() {
                 "display" => {
-                    if matches!(lower.as_str(), "table" | "table-cell") {
+                    if lower == "inline-table" {
                         style.unsupported = Some(format!("unsupported display value: {lower}"));
                     }
                     style.display = lower;
@@ -842,9 +839,14 @@ impl StyleSheet {
 fn default_display(doc: &DomDocument, node: usize) -> String {
     let tag = doc.tag_name(node).unwrap_or("");
     match tag {
-        "script" | "style" | "head" | "meta" | "link" | "title" | "template" | "noscript" | "input" | "img" | "br" => {
+        "script" | "style" | "head" | "meta" | "link" | "title" | "template" | "noscript" | "input" | "img" | "picture" | "br" => {
             "inline".to_string()
         }
+        "source" | "track" | "param" | "colgroup" | "col" => "none".to_string(),
+        "table" => "table".to_string(),
+        "thead" | "tbody" | "tfoot" => "table-row-group".to_string(),
+        "tr" => "table-row".to_string(),
+        "td" | "th" => "table-cell".to_string(),
         "button" | "select" | "textarea" => "inline-block".to_string(),
         "span" | "a" | "strong" | "em" | "b" | "i" | "small" | "code" | "label" | "option" | "canvas" | "svg" => "inline".to_string(),
         _ => "block".to_string(),

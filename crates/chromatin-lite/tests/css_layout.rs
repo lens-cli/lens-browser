@@ -53,24 +53,55 @@ fn box_shorthands_and_ua_defaults_apply() {
 }
 
 #[test]
-fn hidden_media_and_tables_are_skipped_but_visible_ones_fail_explicitly() {
+fn hidden_media_is_skipped_and_visible_media_fails_explicitly() {
     let hidden = r#"<!doctype html><html><body>
-        <div style="display: none"><img src="x"><table><tr><td>hidden</td></tr></table><video></video></div>
+        <div style="display: none"><svg></svg><table><tr><td>hidden</td></tr></table><video></video></div>
         <p>VISIBLE_TEXT</p>
     </body></html>"#;
     let doc = DomDocument::parse(hidden, 1);
     let layout = compute_layout(&doc, 800.0).unwrap();
     assert!(layout.items.iter().any(|item| item.text.as_deref() == Some("VISIBLE_TEXT")));
 
-    let img = r#"<!doctype html><html><body><img src="x"></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(img, 1), 800.0).unwrap_err();
+    let video = r#"<!doctype html><html><body><video></video></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(video, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("img"), "{}", err.message);
+    assert!(err.message.contains("video"), "{}", err.message);
+}
 
-    let table = r#"<!doctype html><html><body><table><tr><td>cell</td></tr></table></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(table, 1), 800.0).unwrap_err();
-    assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("table"), "{}", err.message);
+#[test]
+fn table_rows_cells_and_colspan_layout() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #t { width: 300px; }
+        td, th { padding: 2px; border: 1px solid #000000; }
+        #wide { }
+    </style></head><body>
+        <table id="t">
+            <thead><tr><th id="h1">A</th><th id="h2">B</th></tr></thead>
+            <tbody>
+                <tr><td id="c1">one</td><td id="c2">two</td></tr>
+                <tr id="r3"><td id="wide" colspan="2">spanning cell</td></tr>
+            </tbody>
+        </table>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let table = box_of("#t");
+    let h1 = box_of("#h1");
+    let h2 = box_of("#h2");
+    let c1 = box_of("#c1");
+    let c2 = box_of("#c2");
+    let wide = box_of("#wide");
+    assert!((table.width - 300.0).abs() < 0.01, "table width: {}", table.width);
+    assert!((h1.x - table.x).abs() < 0.01 && (h2.x - table.x - 150.0).abs() < 0.01, "header columns: {:?}", (h1.x, h2.x));
+    assert!((h1.width - 150.0).abs() < 0.01 && (h2.width - 150.0).abs() < 0.01, "equalized columns: {:?}", (h1.width, h2.width));
+    assert!(c1.y > h1.y && c2.y == c1.y, "body row below header: {:?}", (c1.y, h1.y, c2.y));
+    assert!((wide.x - table.x).abs() < 0.01 && (wide.width - 300.0).abs() < 0.01, "colspan cell spans both columns: {:?}", (wide.x, wide.width));
+    assert!(wide.y >= c1.y + c1.height - 0.01, "colspan row below previous row: {:?}", (wide.y, c1.y, c1.height));
 }
 
 #[test]
@@ -387,10 +418,10 @@ fn flex_column_justify_align_and_unsupported_variants() {
     assert!((c1.y - 0.0).abs() < 0.01 && (c2.y - 60.0).abs() < 0.01 && (c3.y - 120.0).abs() < 0.01, "column justify y: {:?}", (c1.y, c2.y, c3.y));
     assert!((c1.x - 75.0).abs() < 0.01 && (c2.x - 50.0).abs() < 0.01 && (c3.x - 75.0).abs() < 0.01, "column align center x: {:?}", (c1.x, c2.x, c3.x));
 
-    let unsupported_display = r#"<!doctype html><html><body><div style="display: table-cell; width: 10px; height: 10px"></div></body></html>"#;
+    let unsupported_display = r#"<!doctype html><html><body><div style="display: inline-table; width: 10px; height: 10px"></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(unsupported_display, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("table-cell"), "{}", err.message);
+    assert!(err.message.contains("inline-table"), "{}", err.message);
 
     let reverse_wrap = r#"<!doctype html><html><body><div style="display: flex; flex-direction: column-reverse; flex-wrap: wrap; height: 50px"><div style="height: 10px">x</div></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(reverse_wrap, 1), 800.0).unwrap_err();
@@ -654,4 +685,37 @@ fn grid_minmax_and_fit_content_tracks_resolve() {
     let rr2 = box_of("#rr2");
     assert!((rr1.y - rows.y).abs() < 0.01 && (rr1.height - 50.0).abs() < 0.01, "minmax auto row floor: {:?}", (rr1.y, rr1.height));
     assert!((rr2.y - rows.y - 60.0).abs() < 0.01 && (rr2.height - 140.0).abs() < 0.01, "fr row remaining height: {:?}", (rr2.y, rr2.height));
+}
+
+#[test]
+fn image_elements_layout_as_placeholder_boxes() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #pic { border: 2px solid #000000; }
+        #pic2 { width: 50px; height: 30px; }
+    </style></head><body>
+        <img id="pic" width="120" height="60" />
+        <img id="pic2" width="500" height="500" />
+        <picture id="picwrap"><img id="inner" width="20" height="10" /></picture>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let pic = box_of("#pic");
+    assert!((pic.width - 124.0).abs() < 0.01 && (pic.height - 64.0).abs() < 0.01, "img attributes + border box: {:?}", (pic.width, pic.height));
+    let pic2 = box_of("#pic2");
+    assert!((pic2.width - 50.0).abs() < 0.01 && (pic2.height - 30.0).abs() < 0.01, "CSS width/height override: {:?}", (pic2.width, pic2.height));
+    let inner = box_of("#inner");
+    assert!((inner.width - 20.0).abs() < 0.01 && (inner.height - 10.0).abs() < 0.01, "picture child img box: {:?}", (inner.width, inner.height));
+    let (png, _) = chromatin_lite::render::render_png(&doc, 800.0).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    let channels = info.color_type.samples();
+    let offset = (10 * info.width as usize + 10) * channels;
+    assert_eq!((buffer[offset], buffer[offset + 1], buffer[offset + 2]), (238, 238, 238), "img placeholder background not rendered");
 }

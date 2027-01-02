@@ -353,6 +353,9 @@ impl<'a> Placer<'a> {
         if style.display == "grid" || style.display == "inline-grid" {
             return self.layout_grid_container(node, style, available_width, cursor, line, parent_x, viewport_width);
         }
+        if style.display == "table" {
+            return self.layout_table_container(node, style, available_width, cursor, line, parent_x, viewport_width);
+        }
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
         let item_start = self.items.len();
@@ -451,8 +454,11 @@ impl<'a> Placer<'a> {
         let (default_w, default_h) = default_control_size(self.doc, node, &tag, style.font_size);
         let text_content = self.doc.text_content(node);
         let is_control = matches!(tag.as_str(), "button" | "input" | "select" | "textarea");
+        let is_replaced = tag == "img";
         let default_content_w = if is_control {
             (default_w - extras_w).max(0.0)
+        } else if is_replaced {
+            default_w.max(0.0)
         } else if default_w > 0.0 {
             default_w
         } else if !text_content.trim().is_empty() {
@@ -462,6 +468,8 @@ impl<'a> Placer<'a> {
         };
         let default_content_h = if is_control {
             (default_h - extras_h).max(0.0)
+        } else if is_replaced {
+            default_h.max(0.0)
         } else {
             style.font_size * 1.3
         };
@@ -2037,6 +2045,235 @@ impl<'a> Placer<'a> {
         Ok(available_height)
     }
 
+    fn table_rows(&self, node: usize) -> Vec<(usize, Vec<(usize, usize)>)> {
+        let mut rows = Vec::new();
+        let collect_row = |row_node: usize, out: &mut Vec<(usize, Vec<(usize, usize)>)>| {
+            let cells = self
+                .doc
+                .element_children(row_node)
+                .into_iter()
+                .filter(|child| matches!(self.doc.tag_name(*child), Some("td" | "th")))
+                .map(|cell| {
+                    let span = self
+                        .doc
+                        .attr(cell, "colspan")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .filter(|value| *value >= 1 && *value <= 64)
+                        .unwrap_or(1);
+                    (cell, span)
+                })
+                .collect::<Vec<_>>();
+            if !cells.is_empty() {
+                out.push((row_node, cells));
+            }
+        };
+        let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
+        for child in children {
+            let Some(tag) = self.doc.tag_name(child) else { continue };
+            match tag {
+                "tr" => collect_row(child, &mut rows),
+                "thead" | "tbody" | "tfoot" => {
+                    for row in self.doc.element_children(child) {
+                        if self.doc.tag_name(row) == Some("tr") {
+                            collect_row(row, &mut rows);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        rows
+    }
+
+    fn table_intrinsic_columns(&self, node: usize) -> (Vec<f64>, f64) {
+        let rows = self.table_rows(node);
+        let mut columns = 0usize;
+        for (_, cells) in &rows {
+            columns = columns.max(cells.iter().map(|(_, span)| *span).sum());
+        }
+        let mut widths = vec![0.0f64; columns];
+        let mut spanning_requirements: Vec<(usize, usize, f64)> = Vec::new();
+        for (_, cells) in &rows {
+            let mut col = 0usize;
+            for &(cell, span) in cells {
+                let style = self.style(cell).clone();
+                let extras_w = style.padding_left + style.padding_right + 2.0 * style.border_width;
+                let text = self.doc.text_content(cell);
+                let intrinsic = if text.trim().is_empty() {
+                    0.0
+                } else {
+                    text_width(text.trim(), style.font_size)
+                };
+                let outer = if let Some(width) = style.width {
+                    if style.box_sizing == "border-box" {
+                        width.max(0.0)
+                    } else {
+                        width.max(0.0) + extras_w
+                    }
+                } else {
+                    intrinsic + extras_w
+                };
+                if span == 1 && col < columns {
+                    widths[col] = widths[col].max(outer);
+                } else if col + span <= columns {
+                    spanning_requirements.push((col, span, outer));
+                }
+                col += span;
+            }
+        }
+        for (col, span, needed) in spanning_requirements {
+            let current: f64 = widths[col..col + span].iter().sum();
+            if current < needed && span > 0 {
+                let add = (needed - current) / span as f64;
+                for width in &mut widths[col..col + span] {
+                    *width += add;
+                }
+            }
+        }
+        let total = widths.iter().sum();
+        (widths, total)
+    }
+
+    fn layout_table_container(
+        &mut self,
+        node: usize,
+        style: ComputedStyle,
+        available_width: f64,
+        cursor: &mut (f64, f64),
+        line: &mut (f64, f64),
+        parent_x: f64,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        let visible = style.visibility != "hidden" && style.visibility != "collapse";
+        let item_start = self.items.len();
+        let relative_dx = if style.position == "relative" {
+            style.left.or_else(|| style.right.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let relative_dy = if style.position == "relative" {
+            style.top.or_else(|| style.bottom.map(|value| -value)).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let border = style.border_width;
+        let extras_w = style.padding_left + style.padding_right + 2.0 * border;
+        let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
+        let border_box = style.box_sizing == "border-box";
+        if line.1 > 0.0 {
+            cursor.1 += line.1.max(style.font_size * 1.2);
+            cursor.0 = parent_x;
+            *line = (0.0, 0.0);
+        }
+        let mut margin_left = style.margin_left;
+        let margin_right = style.margin_right;
+        let (mut column_widths, intrinsic_width) = self.table_intrinsic_columns(node);
+        let explicit_width = style.width.or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+        let max_content = style.max_width.or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0)).map(|limit| if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) });
+        let mut content_width = match explicit_width {
+            Some(width) if border_box => (width - extras_w).max(0.0),
+            Some(width) => width.max(0.0),
+            None => intrinsic_width.min((available_width - margin_left - margin_right - extras_w).max(0.0)),
+        };
+        if let Some(limit) = max_content {
+            content_width = content_width.min(limit);
+        }
+        let outer_width = content_width + extras_w;
+        if style.margin_left_auto || style.margin_right_auto {
+            let remaining = (available_width - outer_width - margin_left - margin_right).max(0.0);
+            match (style.margin_left_auto, style.margin_right_auto) {
+                (true, true) => margin_left = remaining / 2.0,
+                (true, false) => margin_left = remaining,
+                (false, _) => {}
+            }
+        }
+        let columns = column_widths.len();
+        let intrinsic_sum: f64 = column_widths.iter().sum();
+        if columns > 0 {
+            if content_width > intrinsic_sum + 0.01 {
+                let add = (content_width - intrinsic_sum) / columns as f64;
+                for width in &mut column_widths {
+                    *width += add;
+                }
+            } else if content_width < intrinsic_sum - 0.01 && intrinsic_sum > 0.0 {
+                let scale = content_width / intrinsic_sum;
+                for width in &mut column_widths {
+                    *width *= scale;
+                }
+            }
+        }
+        let x = parent_x + margin_left;
+        let y = cursor.1 + style.margin_top;
+        let inner_x = x + border + style.padding_left;
+        let inner_y = y + border + style.padding_top;
+        let explicit_content_height = match style.height {
+            Some(height) if border_box => Some((height - extras_h).max(0.0)),
+            Some(height) => Some(height.max(0.0)),
+            None => None,
+        };
+        let positioned = style.position != "static";
+        if positioned {
+            self.containing_blocks.push((x + border, y + border, (outer_width - 2.0 * border).max(0.0), explicit_content_height.unwrap_or(0.0)));
+        }
+        self.record_box(node, x, y, outer_width, style.height.unwrap_or(0.0), visible);
+        let rows = self.table_rows(node);
+        let mut row_y = inner_y;
+        for (row_node, cells) in &rows {
+            let row_style = self.style(*row_node).clone();
+            if let Some(reason) = &row_style.unsupported {
+                return Err(LayoutFailure::unsupported(reason.clone()));
+            }
+            let mut measured_cells: Vec<(usize, usize, usize, ComputedStyle, f64, f64, f64)> = Vec::new();
+            let mut col_start = 0usize;
+            let mut row_height = row_style.height.unwrap_or(0.0).max(0.0);
+            for &(cell, span) in cells {
+                let cell_style = self.style(cell).clone();
+                if let Some(reason) = &cell_style.unsupported {
+                    return Err(LayoutFailure::unsupported(reason.clone()));
+                }
+                let span_width: f64 = column_widths[col_start.min(columns)..(col_start + span).min(columns)].iter().sum();
+                let extras_cell = cell_style.padding_left + cell_style.padding_right + 2.0 * cell_style.border_width;
+                let content_w = (span_width - extras_cell).max(0.0);
+                let probe = FlexItem { node: cell, is_text: false, text: String::new(), style: cell_style.clone() };
+                let measured = self.measure_flex_item_height(&probe, content_w, None, viewport_width)?;
+                row_height = row_height.max(measured);
+                measured_cells.push((cell, span, col_start, cell_style, span_width, content_w, extras_cell));
+                col_start += span;
+            }
+            let row_visible = visible && row_style.visibility != "hidden" && row_style.visibility != "collapse";
+            self.record_box(*row_node, inner_x, row_y, content_width, row_height, row_visible);
+            let mut col_x = inner_x;
+            for (cell, _span, _col_start, cell_style, span_width, _content_w, _extras_cell) in &measured_cells {
+                let extras_h = cell_style.padding_top + cell_style.padding_bottom + 2.0 * cell_style.border_width;
+                let content_w = (*span_width - (cell_style.padding_left + cell_style.padding_right + 2.0 * cell_style.border_width)).max(0.0);
+                let content_h = Some((row_height - extras_h).max(0.0));
+                let probe = FlexItem { node: *cell, is_text: false, text: String::new(), style: cell_style.clone() };
+                self.place_flex_child(&probe, content_w, content_h, col_x, row_y, viewport_width)?;
+                col_x += span_width;
+            }
+            row_y += row_height;
+        }
+        let content_height = explicit_content_height.unwrap_or((row_y - inner_y).max(0.0));
+        let height = content_height + extras_h;
+        if let Some(entry) = self.boxes.get_mut(&node) {
+            entry.3 = height;
+        }
+        for item in self.items.iter_mut().rev() {
+            if item.node == node && item.text.is_none() {
+                item.height = height;
+                break;
+            }
+        }
+        if positioned {
+            self.containing_blocks.pop();
+        }
+        cursor.0 = parent_x;
+        cursor.1 = y + height + style.margin_bottom;
+        *line = (0.0, 0.0);
+        self.apply_relative_offset(item_start, relative_dx, relative_dy);
+        Ok(outer_width)
+    }
+
     fn apply_relative_offset(&mut self, item_start: usize, dx: f64, dy: f64) {
         if dx == 0.0 && dy == 0.0 {
             return;
@@ -2162,7 +2399,7 @@ pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutRe
             return;
         }
         if let Some(tag) = doc.tag_name(id) {
-            if matches!(tag, "canvas" | "video" | "audio" | "iframe" | "img" | "picture" | "svg" | "object" | "embed") {
+            if matches!(tag, "canvas" | "video" | "audio" | "iframe" | "svg" | "object" | "embed") {
                 unsupported_element = Some(format!("unsupported element <{tag}> for lite layout/rendering"));
             }
         }
