@@ -7,7 +7,7 @@ Captured on 2027-01-02 on branch `latch/m0` (Mac host, Chromium available). CI r
 | Check | Command | Result |
 |---|---|---|
 | Rust workspace | `cargo test --workspace` | all tests pass (see per-crate suites below) |
-| CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (runs 53186865325, 53189990486 for code commit 004c764) |
+| CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (runs 53186865325, 53189990486, 53251066717 for final closeout commit 49f7f52) |
 
 Per-crate Rust suites (counts from latest local run):
 - `chromatin-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.

@@ -12,6 +12,7 @@ Generated: 2027-01-02. Branch `latch/m0` → `dev`.
 - Static corpus extraction parity with Chromium: 2/2 static pages exact (text, links, forms).
 - Concurrency N=4: lite wall p50 ≈ 19.97 ms vs Chromium 590.08 ms (0.034×; threshold ≤1.5×); lite per-page RSS p50 ≈ 8.62 MB vs Chromium 717.28 MB (1.2%; threshold ≤25%); pool RSS ≈ 40.27 MB.
 - Target lifecycle conformance vectors pass against lite and Chromium; baseline stored (`benchmarks/cdp-target-lifecycle-baseline.json`).
+- Final closeout commit `49f7f52`: CI run `53251066717` green on ubuntu-latest, macos-latest, and windows-latest (rename, module graph, WebGL/media fixtures, visual parity, cookie isolation, Chromium sandbox deletion, and docs closeout included).
 
 ## Milestone status
 
