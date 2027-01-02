@@ -4,7 +4,7 @@ Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 
 ## Gate G1 — Lite corpus vs Chromium baseline
 
-- Status: **PASS** (evidence: `benchmarks/lite-baseline.json`, `crates/lens-lite/tests/corpus.rs`, `conformance.rs`).
+- Status: **PASS** (evidence: `benchmarks/lite-baseline.json`, `crates/chromatin-lite/tests/corpus.rs`, `conformance.rs`).
 - Static corpus extraction parity with Chromium: 2/2 static pages exact (text, links, forms).
 - Concurrency N=4: lite wall p50 ≈ 19.97 ms vs Chromium 590.08 ms (0.034×; threshold ≤1.5×); lite per-page RSS p50 ≈ 8.62 MB vs Chromium 717.28 MB (1.2%; threshold ≤25%); pool RSS ≈ 40.27 MB.
 - Target lifecycle conformance vectors pass against lite and Chromium; baseline stored (`benchmarks/cdp-target-lifecycle-baseline.json`).
@@ -26,4 +26,4 @@ All implemented boundaries have passing tests mapped in `docs/threat-model.md` a
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, and internal technical rename (crate/binary/`LENS_*` env names; user-facing product is Chromatin).
+See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, and internal technical rename (crate/binary/`CHROMATIN_*` env names; user-facing product is Chromatin).

@@ -20,9 +20,9 @@ S022 needs computed visibility, hit-test rects, and ref-based click/type without
 ## Supported CSS corpus
 
 - `corpus/render-basic.html` — body margin 0, block boxes with explicit width/height/background, colored text, heading and paragraph flow.
-- `crates/lens-lite/tests/css_layout.rs` — mixed combinator matching, 1-4 value box shorthands, UA defaults, hidden media/table skipping, visible table/media explicit failures, text-align offsets, bold PNG/PDF font selection, percent/max-width, border-box/content-box sizing, auto-margin centering, em/rem/percent units, visibility overrides, ancestor hiding, `!important`/comment cascade, and relative positioning offsets.
+- `crates/chromatin-lite/tests/css_layout.rs` — mixed combinator matching, 1-4 value box shorthands, UA defaults, hidden media/table skipping, visible table/media explicit failures, text-align offsets, bold PNG/PDF font selection, percent/max-width, border-box/content-box sizing, auto-margin centering, em/rem/percent units, visibility overrides, ancestor hiding, `!important`/comment cascade, and relative positioning offsets.
 - `corpus/render-unsupported.html` — `display: flex` fixture that must report `unsupported_capability` for layout/render and still extract text.
-- Interaction/visibility fixtures in `crates/lens-lite/tests/js.rs` (stylesheet `.hide { display:none }`, inputs, buttons, inline event handlers, redaction elements).
+- Interaction/visibility fixtures in `crates/chromatin-lite/tests/js.rs` (stylesheet `.hide { display:none }`, inputs, buttons, inline event handlers, redaction elements).
 
 ## Estimates and feasibility
 

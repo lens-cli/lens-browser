@@ -1,4 +1,4 @@
-# lens-lite CDP-compatible protocol subset (v0.1)
+# chromatin-lite CDP-compatible protocol subset (v0.1)
 
 Pinned upstream reference: Chrome DevTools Protocol 1.3 schema (`devtools-protocol-1.3`).
 Interoperability is claimed only for the commands and events enumerated below; anything
@@ -66,13 +66,13 @@ media playback, and no ES module import graph.
 
 | Method | Result |
 |---|---|
-| `Browser.getVersion` | `{protocolVersion:"1.3", product:"LensLite/<version>", revision:"devtools-protocol-1.3", userAgent}` |
+| `Browser.getVersion` | `{protocolVersion:"1.3", product:"ChromatinLite/<version>", revision:"devtools-protocol-1.3", userAgent}` |
 | `Browser.close` | `{}` and shuts the server down after stopping every page worker |
-| `Lens.getManifest` | The versioned `EngineManifest` JSON (runtime API), identical to `lens-lite manifest` |
+| `Lens.getManifest` | The versioned `EngineManifest` JSON (runtime API), identical to `chromatin-lite manifest` |
 
 ## Worker isolation boundary
 
-Every target owns a separate `lens-lite __worker` process. The worker performs parsing, fetching,
+Every target owns a separate `chromatin-lite __worker` process. The worker performs parsing, fetching,
 cookies and extraction; the server only routes commands and metadata. Worker limits are enforced by
 platform primitives plus an in-process allocation cap:
 

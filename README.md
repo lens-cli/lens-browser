@@ -1,11 +1,11 @@
 # Chromatin
 
-> Product renamed from Lens Browser. The CLI binary is still named `lens-browser` and internal crates/env vars keep `lens-*` names until the technical rename pass.
+> Formerly Lens Browser. The product, crates, binaries, and environment variables are now named Chromatin.
 
 An agent-first browser: durable per-agent identities on real Chromium plus an in-repo lightweight Rust headless engine for anonymous work, behind one engine contract.
 
 - **Chromium engine** — persistent profiles (`--profile`), headed/headless operation, human handoff, full automation surface.
-- **Lite engine (`lens-lite`)** — in-repo Rust engine for cheap anonymous page reads. Each page runs in its own worker process with platform sandboxing, heap/time/RSS caps, SSRF-guarded HTTP, cookie jar, HTML extraction, accessibility snapshots, V8 JavaScript execution (DOM, events, timers, fetch/XHR with CORS/cookies), supported-CSS layout/click/type, and PNG/PDF rendering with sensitive-content redaction. See `docs/adr/0002-rendering.md` and `docs/cdp-protocol.md` for the exact supported contract.
+- **Lite engine (`chromatin-lite`)** — in-repo Rust engine for cheap anonymous page reads. Each page runs in its own worker process with platform sandboxing, heap/time/RSS caps, SSRF-guarded HTTP, cookie jar, HTML extraction, accessibility snapshots, V8 JavaScript execution (DOM, events, timers, fetch/XHR with CORS/cookies), supported-CSS layout/click/type, and PNG/PDF rendering with sensitive-content redaction. See `docs/adr/0002-rendering.md` and `docs/cdp-protocol.md` for the exact supported contract.
 - **Runtime** — a singleton local daemon owning profiles, sessions, supervisors, locks, engine handshakes, and the command surface. Every CLI and MCP command shares this implementation.
 
 The full feature spec lives in the squad workspace (`.claude/work/features/full-lens-browser/spec/SPEC.md`). Architecture notes are in `CONTEXT.md`, the security boundary in `docs/threat-model.md`, and captured proof results in `docs/proof-pack.md`. The Rust implementation is authoritative; the M0 JavaScript reference implementation has been retired.
@@ -17,29 +17,29 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-Binaries are `target/debug/lens-browser` and `target/debug/lens-lite`. Set `LENS_HOME` to isolate profiles, sessions, vaults, flows, plugins, and adapters (defaults to `~/.lens`). Chromium is discovered via `CHROMIUM_PATH`, `CHROME_PATH`, or standard install locations.
+Binaries are `target/debug/chromatin` and `target/debug/chromatin-lite`. Set `CHROMATIN_HOME` to isolate profiles, sessions, vaults, flows, plugins, and adapters (defaults to `~/.chromatin`). Chromium is discovered via `CHROMIUM_PATH`, `CHROME_PATH`, or standard install locations.
 
 ## Quick start
 
 ```bash
 # Persistent Chromium profile (identity)
-lens-browser profile.create work
-lens-browser page.open https://example.com --profile work
-lens-browser page.inspect --profile work        # deterministic semantic tree + refs e1..eN
-lens-browser page.click e3 --profile work
-lens-browser page.text --profile work
+chromatin profile.create work
+chromatin page.open https://example.com --profile work
+chromatin page.inspect --profile work        # deterministic semantic tree + refs e1..eN
+chromatin page.click e3 --profile work
+chromatin page.text --profile work
 
 # Anonymous read on the lite engine
-lens-browser session.create --ephemeral --engine lite
-lens-browser session.start <sessionId>
-lens-browser page.open https://example.com --session <sessionId>
-lens-browser page.text --session <sessionId>
+chromatin session.create --ephemeral --engine lite
+chromatin session.start <sessionId>
+chromatin page.open https://example.com --session <sessionId>
+chromatin page.text --session <sessionId>
 
 # Starting a profile visibly for a human
-lens-browser browser.start --profile work --mode headed
-lens-browser browser.handoff --profile work --mode headed --detach
-lens-browser handoff.status --profile work
-lens-browser handoff.complete --profile work
+chromatin browser.start --profile work --mode headed
+chromatin browser.handoff --profile work --mode headed --detach
+chromatin handoff.status --profile work
+chromatin handoff.complete --profile work
 ```
 
 ## Targeting rule
@@ -47,7 +47,7 @@ lens-browser handoff.complete --profile work
 Every engine-facing command accepts `--profile <name>`, `--session <id>`, and `--engine`. Resolution order is:
 
 1. explicit `--profile` or `--session` flag;
-2. `LENS_SESSION` environment variable (session id), then `LENS_PROFILE` (profile name);
+2. `CHROMATIN_SESSION` environment variable (session id), then `CHROMATIN_PROFILE` (profile name);
 3. if exactly one active session exists, use it;
 4. otherwise fail with `ambiguous_target` (listing candidate sessions) or `no_active_session`.
 
@@ -135,7 +135,7 @@ Lite protocol subset: `docs/cdp-protocol.md`, pinned to `devtools-protocol-1.3`.
 
 - Profiles are private `0700` directories with kernel-held exclusive locks owned by supervisors; competing starts are refused before any browser launches.
 - Handoff keeps the same supervisor lock across transitions and recovers from a journal only after confirming the previous browser is gone.
-- Vault uses AES-256-GCM with OS keychain or scrypt passphrase (`LENS_VAULT_PASSPHRASE`); it fails closed when the key is unavailable.
+- Vault uses AES-256-GCM with OS keychain or scrypt passphrase (`CHROMATIN_VAULT_PASSPHRASE`); it fails closed when the key is unavailable.
 - External adapters and MCP have explicit trust boundaries (`docs/threat-model.md`).
 - Lite workers are sandboxed per page: macOS Seatbelt profile + resource limits; Linux seccomp-BPF deny filter + `RLIMIT_AS`/`RLIMIT_CPU`/`RLIMIT_CORE`; Windows Job Object memory/CPU limits + active-process limit + dynamic-code mitigation; global-allocator heap cap; parent-enforced per-command deadline and RSS/aggregate ceilings; platforms that cannot enforce the boundary fail closed. Admission is bounded with per-tenant fairness, backpressure queue, deadline cancellation, and `overloaded` errors.
 - HTTP SSRF guard validates every redirect hop and the connected resolved address (pinned resolver), covering IPv4/IPv6 private, loopback, link-local, metadata, CGNAT, documentation/benchmark ranges, IPv4-mapped, and NAT64 addresses; proxy host resolution follows the same policy.

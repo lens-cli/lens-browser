@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lens-core", "crates/lens-browser", "crates/lens-lite"]
+members = ["crates/chromatin-core", "crates/chromatin", "crates/chromatin-lite"]
 
 [workspace.package]
 version = "0.0.0"

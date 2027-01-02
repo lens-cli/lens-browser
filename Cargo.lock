@@ -215,6 +215,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "chromatin"
+version = "0.0.0"
+dependencies = [
+ "chromatin-core",
+ "rand 0.8.8",
+ "serde_json",
+]
+
+[[package]]
+name = "chromatin-core"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "ed25519-dalek",
+ "png",
+ "rand 0.8.8",
+ "rustls",
+ "scrypt",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tungstenite",
+ "url",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "chromatin-lite"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "brotli",
+ "chromatin-core",
+ "flate2",
+ "html5ever",
+ "libc",
+ "markup5ever_rcdom",
+ "png",
+ "rand 0.8.8",
+ "serde_json",
+ "tungstenite",
+ "ureq",
+ "url",
+ "v8",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -815,56 +865,6 @@ name = "ixdtf"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4754a1731458af0443709c9667302793d3f63cc90ec4ba4c8259f2b9515478e5"
-
-[[package]]
-name = "lens-browser"
-version = "0.0.0"
-dependencies = [
- "lens-core",
- "rand 0.8.8",
- "serde_json",
-]
-
-[[package]]
-name = "lens-core"
-version = "0.0.0"
-dependencies = [
- "aes-gcm",
- "base64",
- "ed25519-dalek",
- "png",
- "rand 0.8.8",
- "rustls",
- "scrypt",
- "serde",
- "serde_json",
- "sha2",
- "time",
- "tungstenite",
- "url",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "lens-lite"
-version = "0.0.0"
-dependencies = [
- "base64",
- "brotli",
- "flate2",
- "html5ever",
- "lens-core",
- "libc",
- "markup5ever_rcdom",
- "png",
- "rand 0.8.8",
- "serde_json",
- "tungstenite",
- "ureq",
- "url",
- "v8",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "libc"

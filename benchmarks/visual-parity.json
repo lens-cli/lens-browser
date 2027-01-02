@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "generatedAt": "2027-01-01T17:30:00Z",
   "baseline": "benchmarks/chromium-headless-baseline.json",
-  "note": "Extraction parity is verified by crates/lens-lite/tests/corpus.rs and tests/js.rs. Lite layout/render supports the documented CSS subset (UA block margins/headings, 1-4 value box shorthands, text-align, font-weight, percent/max widths, content-box/border-box, auto margins, em/rem/percent units, visibility overrides) and fails explicitly outside it; pages outside the subset route to Chromium. PNG typography uses the built-in bitmap font, so pixel parity is structural/box-level, not glyph-exact. Chromium pixel diffing is not gated in CI yet.",
+  "note": "Extraction parity is verified by crates/chromatin-lite/tests/corpus.rs and tests/js.rs. Lite layout/render supports the documented CSS subset (UA block margins/headings, 1-4 value box shorthands, text-align, font-weight, percent/max widths, content-box/border-box, auto margins, em/rem/percent units, visibility overrides) and fails explicitly outside it; pages outside the subset route to Chromium. PNG typography uses the built-in bitmap font, so pixel parity is structural/box-level, not glyph-exact. Chromium pixel diffing is not gated in CI yet.",
   "pages": [
     { "id": "static", "path": "/static.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
     { "id": "static-form", "path": "/static-form.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },

@@ -10,9 +10,9 @@ Captured on 2027-01-01 on branch `latch/m0` (Mac host, Chromium available). CI r
 | CI matrix | GitHub Actions `.github/workflows/ci.yml` | Rust-only matrix; green on ubuntu/macOS/windows for V8/lite engine commits (runs 53186865325, 53189990486 for code commit 004c764) |
 
 Per-crate Rust suites (counts from latest local run):
-- `lens-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
-- `lens-browser` integration: 26 test binaries / 28 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
-- `lens-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `css_layout` 10, `dom` 5, `http` 11, `isolation` 8, `js` 6 — 44 tests.
+- `chromatin-core`: `auth` 6, `browser` 2, `core` 4, `doctor` 1, `mailbox` 6, `profile_archive` 4, `router` 15 (including hit-rate report), `setup` 1, `vault` 5, unit (`gif` LZW round-trip) 1 — 45 tests.
+- `chromatin` integration: 26 test binaries / 28 tests covering adapters, daemon lifecycle, engine runtime, lite sessions, handoff lifecycle, interactions, locators/is, capture/redaction, network/routes/dialogs/clipboard/download, frames/debug tools (trace/profiler/vitals/a11y/highlight/react), flows/batch, plugins/WebMCP, record GIF, MCP stdio/HTTP, dashboard, challenge, targeting/help — all pass.
+- `chromatin-lite`: `cdp` 2, `conformance` 1, `corpus` 1, `css_layout` 10, `dom` 5, `http` 11, `isolation` 8, `js` 6 — 44 tests.
 - Total Rust tests: 117.
 
 ## Gate G1 — lite corpus vs Chromium baseline
@@ -20,8 +20,8 @@ Per-crate Rust suites (counts from latest local run):
 Reproduce:
 
 ```bash
-cargo test -p lens-lite --test conformance
-LENS_BENCH_LITE_OUT=$PWD/benchmarks/lite-baseline.json cargo test -p lens-lite --test corpus
+cargo test -p chromatin-lite --test conformance
+CHROMATIN_BENCH_LITE_OUT=$PWD/benchmarks/lite-baseline.json cargo test -p chromatin-lite --test corpus
 cat benchmarks/lite-baseline.json
 ```
 
@@ -33,15 +33,15 @@ Captured results (`benchmarks/lite-baseline.json`, Chromium parity verified `tru
 
 ## S018/S019/S020 — lite engine contract, HTTP core, extraction
 
-Reproduce: `cargo test -p lens-lite`, `cargo test -p lens-browser --test engine_runtime --test lite_session`.
-- Runtime starts `lens-lite`, completes `Lens.getManifest` handshake (`manifestVersion 1`, engine `lite`, protocol `cdp-subset 0.1`, `devtools-protocol-1.3`), shuts down cleanly with `forced: false`; stdin-EOF watchdog covers runtime crash teardown (`engine_runtime.rs`).
+Reproduce: `cargo test -p chromatin-lite`, `cargo test -p chromatin --test engine_runtime --test lite_session`.
+- Runtime starts `chromatin-lite`, completes `Lens.getManifest` handshake (`manifestVersion 1`, engine `lite`, protocol `cdp-subset 0.1`, `devtools-protocol-1.3`), shuts down cleanly with `forced: false`; stdin-EOF watchdog covers runtime crash teardown (`engine_runtime.rs`).
 - Target-lifecycle conformance vectors (`conformance/cdp-target-lifecycle.json`) pass against lite and Chromium; baseline stored at `benchmarks/cdp-target-lifecycle-baseline.json` (lite 27 ms, Chromium 383 ms).
 - HTTP tests cover redirects (relative+absolute chain), cookie round-trip and per-target persistence, gzip/brotli decode, timeout, proxy forwarding, proxy SSRF policy, wire/decompressed caps, SSRF private/metadata IPv4/IPv6/NAT64/IPv4-mapped, and resolver DNS-rebinding rejection.
 - Lite ephemeral `session.create --ephemeral --engine lite` → `session.start` → `page.open/text/inspect/get/eval/find/reload --session` routes through lite; Chromium-only commands return `unsupported_capability` (exit 3).
 
 ## S032 — isolation boundary
 
-Reproduce: `cargo test -p lens-lite --test isolation` and `cargo test -p lens-browser --test engine_runtime`.
+Reproduce: `cargo test -p chromatin-lite --test isolation` and `cargo test -p chromatin --test engine_runtime`.
 - Per-page worker processes: crash-contained (kill worker; sibling survives; dead target reports `worker_crashed`/`resource_limit_exceeded`), timeout kills only hung worker, heap cap aborts oversized parse with `resource_limit_exceeded` and sibling survives, per-worker RSS cap kills over-budget worker, aggregate RSS ceiling kills heavy worker and releases slot, admission rejects overload/queue full/deadline timeout, per-tenant fairness rotates slots, max workers frees on close.
 - Platform primitives: macOS Seatbelt profile + rlimits; Linux seccomp-BPF + RLIMIT_CPU/CORE (V8 Oilpan cage needs large virtual reservation; memory bounded by allocator/V8 heap/RSS monitor); Windows Job Object memory/time/active-process + extension-point-disable mitigation (CI `windows-latest` green); failure to apply sandbox exits worker (fail closed).
 
@@ -62,8 +62,8 @@ Reproduce: `cargo test --workspace` (browser tests require Chromium).
 
 - MCP stdio: initialize/ping/tools/list/tools/call + `lens://skills/chromatin` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
 - MCP HTTP: loopback default; refuses non-loopback bind; missing/wrong bearer 401/403; agent token authorized only for owned profiles; hostile Host/Origin 403; oversized body 413; request read timeouts; same command implementation as CLI (`mcp_http.rs`).
-- Skills bundle: `skills/chromatin/SKILL.md`, `lens-browser skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
-- WebMCP: page `navigator.modelContext.provideContext` tools discovered via `webmcp.tools`/`lens_webmcp_list` and called via `webmcp.call`/`lens_webmcp_call`; results redacted (`plugins_webmcp.rs`).
+- Skills bundle: `skills/chromatin/SKILL.md`, `chromatin skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
+- WebMCP: page `navigator.modelContext.provideContext` tools discovered via `webmcp.tools`/`chromatin_webmcp_list` and called via `webmcp.call`/`chromatin_webmcp_call`; results redacted (`plugins_webmcp.rs`).
 - Plugins: opt-in load logged; undeclared permission denied; unknown command denied; failing/timing-out plugin contained with clean errors and runtime survives (`plugins_webmcp.rs`).
 - Flows/batch: record/replay reproduces result; fail-fast vs continue tested; batch per-item isolation (no shared cookies), per-item failure reporting, fail-fast stops, URLs redacted (`flows_batch.rs`).
 - Dashboard: loopback-only, Host/Origin checks, CSRF header; lists profiles/sessions mode/engine/state; live frame endpoint reflects navigation; handoff visible and complete action resumes headless (`dashboard.rs`).
@@ -72,7 +72,7 @@ Reproduce: `cargo test --workspace` (browser tests require Chromium).
 
 ## S021–S023 — lite JS, layout/interaction, rendering
 
-Reproduce: `cargo test -p lens-lite --test js` and `cargo test -p lens-browser --test lite_engine_features` (also covered by the workspace suite in CI).
+Reproduce: `cargo test -p chromatin-lite --test js` and `cargo test -p chromatin --test lite_engine_features` (also covered by the workspace suite in CI).
 
 - **S021 (V8 JS + SPA)**: `v8` (rusty_v8) behind an engine-owned runtime in each page worker. Canonical DOM is a Rust arena; V8 wrappers hold `(epoch, nodeId)` handles and mutate it through the native bridge. Tests cover DOM mutation from JS, `document.open/write/close` document replacement invalidating old handles (`stale_document`), document navigation dropping old JS context/globals, teardown (`ownership_lifetime_*`), corpus `js-xhr.html` + `spa.html` + `interaction.html` rendering expected tokens, `<script type="module">` (no import graph), XHR, timers, same-origin/cross-origin CORS + preflight + credentials + cookie behavior (`cors_cookie_origin_and_xhr_contract_on_fixtures`), runaway script timeout (`js_timeout`) killing only that worker with sibling alive, and V8 heap/OOM breach contained to the worker. Build constraints: classic/module-without-imports scripts; Web API contract documented in `docs/cdp-protocol.md`.
 - **S022 (layout + interaction)**: CSS parser/cascade + block/inline layout with visibility/hit-testing; stylesheet `display:none` elements are absent from the snapshot tree; `LP.click`/`LP.fill`/`LP.type` succeed on interaction fixtures through V8 events; unsupported CSS (`display:flex` etc.) returns `unsupported_capability` (exit 3) with no automatic migration, and a new Chromium task handles the same page (`lite_engine_features`). `css_layout.rs` covers mixed combinators, 1-4 value box shorthands, UA block defaults, hidden media/table skipping, visible table/media explicit failures, `text-align` line offsets, percent/max widths, content-box/border-box sizing, auto-margin centering, em/rem/percent lengths, visibility overrides, ancestor hiding, `!important`/comment cascade, and relative positioning offsets.
@@ -85,7 +85,7 @@ See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, a
 ## S029 docs/CLI contract
 
 - README, CONTEXT, CLI help (`--help` accepted by every command including `mcp`, `mcp.http`, `dashboard`), skill bundle, protocol doc, ADR, threat model, proof pack.
-- Targeting resolution tested: explicit flags > `LENS_SESSION`/`LENS_PROFILE` > single active session > `ambiguous_target` candidates / `no_active_session`; exit codes 0/1/2/3/4; JSON stdout carries `details`; progress on stderr.
+- Targeting resolution tested: explicit flags > `CHROMATIN_SESSION`/`CHROMATIN_PROFILE` > single active session > `ambiguous_target` candidates / `no_active_session`; exit codes 0/1/2/3/4; JSON stdout carries `details`; progress on stderr.
 
 ## Explicit exceptions (S030 completion rule)
 

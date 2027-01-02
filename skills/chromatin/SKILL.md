@@ -10,11 +10,11 @@ Chromatin gives an agent a durable browser identity on Chromium plus a lightweig
 
 ## Core loop
 
-1. `lens-browser profile.create <name>` creates a persistent profile.
-2. `lens-browser page.open <url> --profile <name>` navigates (auto-starts headless Chromium).
-3. `lens-browser page.inspect --profile <name>` returns a deterministic semantic snapshot with refs such as `e1`.
-4. `lens-browser page.click <ref> --profile <name>` and `page.fill <ref> <value> --profile <name>` act on refs.
-5. `lens-browser page.text --profile <name>` verifies the result.
+1. `chromatin profile.create <name>` creates a persistent profile.
+2. `chromatin page.open <url> --profile <name>` navigates (auto-starts headless Chromium).
+3. `chromatin page.inspect --profile <name>` returns a deterministic semantic snapshot with refs such as `e1`.
+4. `chromatin page.click <ref> --profile <name>` and `page.fill <ref> <value> --profile <name>` act on refs.
+5. `chromatin page.text --profile <name>` verifies the result.
 
 ## Other command families
 
