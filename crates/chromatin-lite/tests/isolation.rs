@@ -244,7 +244,20 @@ fn admission_queue_is_bounded_and_deadline_cancels_waiters() {
         );
         (waiter, result)
     });
-    thread::sleep(Duration::from_millis(120));
+    let mut queued_ready = false;
+    for _ in 0..100 {
+        let snapshot = cdp.send("Lens.getAdmission", json!({}), None).unwrap();
+        if snapshot["queued"]
+            .as_array()
+            .map(|queue| queue.iter().any(|waiter| waiter["tenant"] == "alpha"))
+            .unwrap_or(false)
+        {
+            queued_ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(queued_ready, "queued waiter did not enter admission queue before saturation check");
     let full = cdp
         .send("Target.createTarget", json!({ "url": "about:blank", "timeoutMs": 500, "tenant": "beta" }), None)
         .unwrap_err();
