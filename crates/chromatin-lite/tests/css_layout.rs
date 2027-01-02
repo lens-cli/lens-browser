@@ -392,10 +392,33 @@ fn flex_column_justify_align_and_unsupported_variants() {
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("table-cell"), "{}", err.message);
 
-    let column_wrap = r#"<!doctype html><html><body><div style="display: flex; flex-direction: column; flex-wrap: wrap"><div style="height: 10px">x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(column_wrap, 1), 800.0).unwrap_err();
+    let reverse_wrap = r#"<!doctype html><html><body><div style="display: flex; flex-direction: column-reverse; flex-wrap: wrap; height: 50px"><div style="height: 10px">x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(reverse_wrap, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("flex-wrap"), "{}", err.message);
+    assert!(err.message.contains("column-reverse"), "{}", err.message);
+}
+
+#[test]
+fn flex_column_wrap_flows_items_into_columns() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #wrapcol { display: flex; flex-direction: column; flex-wrap: wrap; width: 220px; height: 100px; gap: 10px; }
+        #a { width: 40px; height: 40px; }
+        #b { width: 60px; height: 40px; }
+        #c { width: 30px; height: 40px; }
+    </style></head><body><div id="wrapcol"><div id="a"></div><div id="b"></div><div id="c"></div></div></body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap()
+    };
+    let a = box_of("#a");
+    let b = box_of("#b");
+    let c = box_of("#c");
+    assert!((a.x - 0.0).abs() < 0.01 && (a.y - 0.0).abs() < 0.01 && (a.width - 40.0).abs() < 0.01, "column wrap a: {:?}", (a.x, a.y, a.width));
+    assert!((b.x - 0.0).abs() < 0.01 && (b.y - 50.0).abs() < 0.01 && (b.width - 60.0).abs() < 0.01, "column wrap b: {:?}", (b.x, b.y, b.width));
+    assert!((c.x - 70.0).abs() < 0.01 && (c.y - 0.0).abs() < 0.01 && (c.width - 30.0).abs() < 0.01, "column wrap c: {:?}", (c.x, c.y, c.width));
 }
 
 #[test]

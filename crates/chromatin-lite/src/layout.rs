@@ -867,7 +867,7 @@ impl<'a> Placer<'a> {
         temp.place_flex_child(item, content_w, content_h, 0.0, 0.0, viewport_width)
     }
 
-    fn flex_distribute_grow_shrink(items: &[FlexItem], indices: &[usize], bases: &mut [f64], available: f64, gap: f64) {
+    fn flex_distribute_grow_shrink(items: &[FlexItem], indices: &[usize], bases: &mut [f64], available: f64, gap: f64, main_height: bool) {
         let gaps = if indices.len() > 1 { gap * (indices.len() - 1) as f64 } else { 0.0 };
         let mut total = gaps;
         for (position, &index) in indices.iter().enumerate() {
@@ -890,8 +890,14 @@ impl<'a> Placer<'a> {
             if total_weight > 0.0 {
                 for (position, &index) in indices.iter().enumerate() {
                     let weight = items[index].style.flex_shrink * bases[position];
-                    let (extras_w, _) = Self::flex_item_extras(&items[index]);
-                    let min_outer = if items[index].is_text { 0.0 } else { extras_w };
+                    let (extras_w, extras_h) = Self::flex_item_extras(&items[index]);
+                    let min_outer = if items[index].is_text {
+                        0.0
+                    } else if main_height {
+                        extras_h
+                    } else {
+                        extras_w
+                    };
                     let reduction = (-free) * (weight / total_weight);
                     let max_reduction = (bases[position] - min_outer).max(0.0);
                     bases[position] = (bases[position] - reduction.min(max_reduction)).max(min_outer);
@@ -935,13 +941,10 @@ impl<'a> Placer<'a> {
         let row_axis = container_style.flex_direction.starts_with("row");
         let reverse = container_style.flex_direction.ends_with("reverse");
         let wrap = container_style.flex_wrap == "wrap";
-        if wrap && !row_axis {
-            return Err(LayoutFailure::unsupported("flex-wrap: wrap is only supported for row flex containers in lite".to_string()));
-        }
         let used_height = if row_axis {
             self.layout_flex_row(&items, container_style, content_x, content_y, content_width, explicit_content_height, reverse, wrap, container_visible, viewport_width)?
         } else {
-            self.layout_flex_column(&items, container_style, content_x, content_y, content_width, explicit_content_height, reverse, container_visible, viewport_width)?
+            self.layout_flex_column(&items, container_style, content_x, content_y, content_width, explicit_content_height, reverse, wrap, container_visible, viewport_width)?
         };
         for child in absolute_children {
             let style = self.style(child).clone();
@@ -1009,7 +1012,7 @@ impl<'a> Placer<'a> {
         let mut line_y = 0.0;
         for line in &lines {
             let mut line_bases: Vec<f64> = line.iter().map(|&index| base_outer[index]).collect();
-            Self::flex_distribute_grow_shrink(items, line, &mut line_bases, content_width, container_style.gap_column);
+            Self::flex_distribute_grow_shrink(items, line, &mut line_bases, content_width, container_style.gap_column, false);
             let mut measured = Vec::with_capacity(line.len());
             let mut content_widths = Vec::with_capacity(line.len());
             for (position, &index) in line.iter().enumerate() {
@@ -1086,11 +1089,18 @@ impl<'a> Placer<'a> {
         content_width: f64,
         explicit_content_height: Option<f64>,
         reverse: bool,
+        wrap: bool,
         _container_visible: bool,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
         if items.is_empty() {
             return Ok(explicit_content_height.unwrap_or(0.0));
+        }
+        if wrap && explicit_content_height.is_some() {
+            if reverse {
+                return Err(LayoutFailure::unsupported("flex-wrap: wrap with column-reverse is not supported in lite".to_string()));
+            }
+            return self.layout_flex_column_wrap(items, container_style, content_x, content_y, content_width, explicit_content_height.unwrap_or(0.0), viewport_width);
         }
         struct ColumnEntry {
             content_w: f64,
@@ -1135,7 +1145,7 @@ impl<'a> Placer<'a> {
         let gaps = if items.len() > 1 { container_style.gap_row * (items.len() - 1) as f64 } else { 0.0 };
         let total_base: f64 = entries.iter().enumerate().map(|(index, entry)| bases[index] + entry.margins.2 + entry.margins.3).sum::<f64>() + gaps;
         let available_main = explicit_content_height.unwrap_or(total_base);
-        Self::flex_distribute_grow_shrink(items, &indices, &mut bases, available_main, container_style.gap_row);
+        Self::flex_distribute_grow_shrink(items, &indices, &mut bases, available_main, container_style.gap_row, true);
         let total_after: f64 = entries.iter().enumerate().map(|(index, entry)| bases[index] + entry.margins.2 + entry.margins.3).sum::<f64>() + gaps;
         let free = explicit_content_height.unwrap_or(total_after) - total_after;
         let (start, extra_gap) = Self::flex_justify(&container_style.justify_content, free, items.len());
@@ -1693,6 +1703,123 @@ impl<'a> Placer<'a> {
             self.layout_out_of_flow(child, &style, (content_x, content_y), viewport_width)?;
         }
         Ok(used)
+    }
+
+    fn layout_flex_column_wrap(
+        &mut self,
+        items: &[FlexItem],
+        container_style: &ComputedStyle,
+        content_x: f64,
+        content_y: f64,
+        content_width: f64,
+        available_height: f64,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        struct WrapEntry {
+            content_w: f64,
+            outer_w: f64,
+            base_h: f64,
+            explicit_h: Option<f64>,
+            align: String,
+            margins: (f64, f64, f64, f64),
+            extras_h: f64,
+            has_explicit_width: bool,
+        }
+        let mut entries = Vec::with_capacity(items.len());
+        for item in items {
+            let (extras_w, extras_h) = Self::flex_item_extras(item);
+            let margins = Self::flex_item_margins(item);
+            let align = item.style.align_self.as_deref().unwrap_or(container_style.align_items.as_str()).to_string();
+            let explicit_w = self.flex_item_content_width(item, content_width);
+            let has_explicit_width = explicit_w.is_some();
+            let content_w = if let Some(explicit) = explicit_w {
+                explicit
+            } else {
+                let mut width = self.flex_intrinsic_content_width(item);
+                if let Some(limit) = item.style.max_width.or_else(|| item.style.max_width_percent.map(|percent| content_width * percent / 100.0)) {
+                    let border_box = item.style.box_sizing == "border-box";
+                    let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
+                    width = width.min(max_content);
+                }
+                width
+            };
+            let outer_w = content_w + extras_w;
+            let explicit_h = self.flex_item_content_height(item);
+            let base_h = if let Some(height) = explicit_h {
+                height + extras_h
+            } else {
+                self.measure_flex_item_height(item, content_w, None, viewport_width)?
+            };
+            entries.push(WrapEntry { content_w, outer_w, base_h, explicit_h, align, margins, extras_h, has_explicit_width });
+        }
+        let gap_row = container_style.gap_row;
+        let gap_column = container_style.gap_column;
+        let mut columns: Vec<Vec<usize>> = Vec::new();
+        let mut current = Vec::new();
+        let mut current_height = 0.0;
+        for (index, entry) in entries.iter().enumerate() {
+            let slot = entry.base_h + entry.margins.2 + entry.margins.3;
+            let extra = if current.is_empty() { 0.0 } else { gap_row };
+            if !current.is_empty() && current_height + extra + slot > available_height + 0.01 {
+                columns.push(std::mem::take(&mut current));
+                current_height = 0.0;
+            }
+            let extra = if current.is_empty() { 0.0 } else { gap_row };
+            current_height += extra + slot;
+            current.push(index);
+        }
+        if !current.is_empty() {
+            columns.push(current);
+        }
+        let mut col_x = 0.0;
+        for line in &columns {
+            let mut bases: Vec<f64> = line.iter().map(|&index| entries[index].base_h).collect();
+            Self::flex_distribute_grow_shrink(items, line, &mut bases, available_height, gap_row, true);
+            let mut col_width = 0.0f64;
+            for &index in line {
+                let entry = &entries[index];
+                col_width = col_width.max(entry.outer_w + entry.margins.0 + entry.margins.1);
+            }
+            if content_width > 0.0 {
+                col_width = col_width.min(content_width);
+            }
+            let gaps = if line.len() > 1 { gap_row * (line.len() - 1) as f64 } else { 0.0 };
+            let used: f64 = line.iter().enumerate().map(|(position, &index)| {
+                bases[position] + entries[index].margins.2 + entries[index].margins.3
+            }).sum::<f64>() + gaps;
+            let (start, extra_gap) = Self::flex_justify(&container_style.justify_content, available_height - used, line.len());
+            let mut pos = start;
+            for (position, &index) in line.iter().enumerate() {
+                let item = &items[index];
+                let entry = &entries[index];
+                let outer_h = bases[position];
+                let content_h = Some((outer_h - entry.extras_h).max(0.0));
+                let (content_w, outer_w) = if entry.align == "stretch" && !entry.has_explicit_width {
+                    let content_w = ((col_width - entry.margins.0 - entry.margins.1).max(0.0) - (entry.outer_w - entry.content_w)).max(0.0);
+                    (content_w, content_w + (entry.outer_w - entry.content_w))
+                } else {
+                    (entry.content_w, entry.outer_w)
+                };
+                let x_offset = match entry.align.as_str() {
+                    "center" => entry.margins.0 + ((col_width - entry.margins.0 - entry.margins.1 - outer_w) / 2.0).max(0.0),
+                    "flex-end" => entry.margins.0 + (col_width - entry.margins.0 - entry.margins.1 - outer_w).max(0.0),
+                    _ => entry.margins.0,
+                };
+                let x = content_x + col_x + x_offset;
+                let y = content_y + pos + entry.margins.2;
+                if item.is_text {
+                    let parent = self.doc.node(item.node).and_then(|node| node.parent).unwrap_or(self.doc.root);
+                    self.record_text(item.node, parent, &item.text, x, y, content_w, content_h.unwrap_or(outer_h), true);
+                } else {
+                    self.place_flex_child(item, content_w, content_h, x, y, viewport_width)?;
+                }
+                let _ = entry.explicit_h;
+                let _ = entry.align;
+                pos += outer_h + entry.margins.2 + entry.margins.3 + gap_row + extra_gap;
+            }
+            col_x += col_width + gap_column;
+        }
+        Ok(available_height)
     }
 
     fn apply_relative_offset(&mut self, item_start: usize, dx: f64, dy: f64) {
