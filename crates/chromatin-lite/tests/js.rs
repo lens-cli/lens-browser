@@ -586,6 +586,41 @@ document.getElementById('name').addEventListener('input', function (event) {
     assert!(child.wait().unwrap().success());
 }
 
+#[test]
+fn es_module_import_graph_executes_relative_imports_and_singletons() {
+    let port = serve(|request, _| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let content_type = if path.ends_with(".js") { "text/javascript" } else { "text/html" };
+        let body = match path {
+            "/app.html" => r#"<!doctype html><html><head><title>Modules</title></head><body><p id="out">WAITING</p><script type="module" src="/js/app.js"></script></body></html>"#,
+            "/inline.html" => r#"<!doctype html><html><head><title>Inline Module</title></head><body><p id="out">WAITING</p><script type="module">import { base } from './js/lib/base.js'; document.getElementById('out').textContent = 'INLINE_' + base;</script></body></html>"#,
+            "/js/app.js" => r#"import { label } from './lib/util.js'; import './side.js'; import { count, bump } from './lib/counter.js'; bump(); bump(); document.getElementById('out').textContent = label + ':' + globalThis.SIDE + ':C' + count + ':L' + globalThis.BASE_LOADS;"#,
+            "/js/lib/util.js" => r#"import { base } from './base.js'; export const label = base + '_GRAPH_OK'; export const ignored = "import './fake.js'";"#,
+            "/js/lib/base.js" => r#"globalThis.BASE_LOADS = (globalThis.BASE_LOADS || 0) + 1; export const base = 'MODULE';"#,
+            "/js/side.js" => r#"globalThis.SIDE = 'SIDE_OK';"#,
+            "/js/lib/counter.js" => r#"export let count = 0; export function bump() { count += 1; }"#,
+            _ => "<p>NOT_FOUND</p>",
+        };
+        (200, vec![("Content-Type".to_string(), content_type.to_string())], body.to_string())
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/app.html") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    assert!(text.contains("MODULE_GRAPH_OK:SIDE_OK:C2:L1"), "module graph failed: {text}");
+
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/inline.html") }), Some(&session)).unwrap();
+    let inline = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let inline = inline["text"].as_str().unwrap().to_string();
+    assert!(inline.contains("INLINE_MODULE"), "inline module import failed: {inline}");
+
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }

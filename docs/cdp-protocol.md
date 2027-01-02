@@ -42,7 +42,7 @@ JSON-RPC 2.0 objects (`id`, `method`, `params`, optional `sessionId`; responses 
 `Page.navigate` fetches `http(s)` URLs inside the target's page worker through the S019 HTTP core
 (per-target cookie jar persists across navigations), parses the response with html5ever into the Rust
 canonical DOM arena, executes scripts in a page-local V8 isolate (classic scripts and simple
-`type="module"` scripts without an import graph), runs timers/fetch/XHR under an 800 ms settlement
+classic and same-origin static ES module graphs), runs timers/fetch/XHR under an 800 ms settlement
 window, and stores the resulting DOM in the worker for LP extraction. `Runtime.evaluate` evaluates in
 the V8 page context (awaiting promises up to the script deadline) and falls back to read-only DOM
 evaluation when no script runtime is needed.
@@ -60,7 +60,7 @@ budget, scripts run under a watchdog that terminates execution after `--worker-s
 The JS Web API contract is explicitly scoped: DOM wrappers, events, timers, Promise/microtasks,
 fetch (with CORS + credentials + preflight semantics), XMLHttpRequest, localStorage/sessionStorage,
 document.cookie, console, location, navigator; no Node/process/filesystem APIs, no canvas/WebGL or
-media playback, and no ES module import graph.
+media playback, dynamic import, and top-level await. Static same-origin ES module imports/exports execute with V8 module resolution; cross-origin module scripts/imports are blocked.
 
 ## Browser and runtime manifest
 

@@ -113,7 +113,7 @@ Flow replay uses the same daemon command path; default stops on first failure, `
 
 **Lite engine capabilities**
 - `page.open`/`page.text`/`page.inspect`/`page.find`/`page.get`/`page.eval` on a lite session run V8 scripts, timers, fetch/XHR and CSS-aware extraction; `page.click`, `page.fill`, `page.type` use lite layout/hit-testing and dispatch DOM events; `page.screenshot` and `page.pdf` render the supported-CSS subset and redact sensitive fields. Unsupported CSS/WebGL/media return `unsupported_capability` (exit 3) so callers can start a new Chromium task; pages stay pinned to their engine.
-- Lite manifest advertises `js.execute`, `layout.compute/hitTest/visibility`, `input.click/type/fill`, `screenshots.capture`, `pdf.render` with explicit constraints (`modules: no-import-graph`, `webgl/media: unsupported`, supported CSS list).
+- Lite manifest advertises `js.execute`, `layout.compute/hitTest/visibility`, `input.click/type/fill`, `screenshots.capture`, `pdf.render` with explicit constraints (`modules: static-imports-same-origin`, `dynamicImport/topLevelAwait: unsupported`, `webgl/media: unsupported`, supported CSS list).
 
 **MCP, skills, WebMCP, plugins**
 - `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `lens://skills/chromatin` resource.

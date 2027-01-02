@@ -1,5 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -104,7 +104,7 @@ fn manifest() -> Value {
             { "name": "fetch", "operations": ["navigate", "request"], "scope": "http-https" },
             { "name": "dom", "operations": ["parse", "extract.text", "extract.links", "extract.forms", "a11y.tree"] },
             { "name": "cookies", "operations": ["read", "write"] },
-            { "name": "js", "operations": ["execute"], "scope": "classic-scripts-and-simple-modules", "constraints": { "modules": "no-import-graph", "webgl": "unsupported", "media": "unsupported" } },
+            { "name": "js", "operations": ["execute"], "scope": "classic-scripts-and-static-module-graphs", "constraints": { "modules": "static-imports-same-origin", "dynamicImport": "unsupported", "topLevelAwait": "unsupported", "webgl": "unsupported", "media": "unsupported" } },
             { "name": "layout", "operations": ["compute", "hitTest", "visibility"], "scope": "supported-css-subset", "constraints": { "unsupported": ["display:flex", "display:grid", "position:absolute", "position:fixed", "position:sticky", "transform", "float"], "unsupportedElements": ["table", "canvas", "video", "audio", "iframe", "img", "picture", "svg", "object", "embed"] } },
             { "name": "input", "operations": ["click", "type", "fill"] },
             { "name": "screenshots", "operations": ["capture"], "scope": "supported-css-subset" },
@@ -1043,6 +1043,66 @@ impl WorkerState {
         }
     }
 
+    fn collect_module_graph(&self, entry_url: &str, entry_code: &str, document_url: &str) -> Vec<chromatin_lite::js::ModuleSource> {
+        const MAX_MODULES: usize = 64;
+        let allowed_origin = url::Url::parse(document_url)
+            .ok()
+            .map(|url| url.origin())
+            .or_else(|| url::Url::parse(entry_url).ok().map(|url| url.origin()));
+        let mut graph = Vec::new();
+        let mut visited = HashSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(entry_url.to_string());
+        queue.push_back((entry_url.to_string(), entry_code.to_string()));
+        while let Some((url, code)) = queue.pop_front() {
+            graph.push(chromatin_lite::js::ModuleSource {
+                url: url.clone(),
+                code: code.clone(),
+            });
+            if graph.len() >= MAX_MODULES {
+                let mut state = self.shared.borrow_mut();
+                state.log_console("error", "module graph: module limit reached");
+                break;
+            }
+            let Ok(base) = url::Url::parse(&url) else { continue };
+            for specifier in chromatin_lite::js::extract_module_specifiers(&code) {
+                let resolved = match base.join(&specifier) {
+                    Ok(resolved) => resolved,
+                    Err(_) => {
+                        let mut state = self.shared.borrow_mut();
+                        state.log_console("error", &format!("module {url}: invalid import specifier {specifier}"));
+                        continue;
+                    }
+                };
+                if resolved.scheme() != "http" && resolved.scheme() != "https" {
+                    let mut state = self.shared.borrow_mut();
+                    state.log_console("error", &format!("module {url}: unsupported import scheme for {specifier}"));
+                    continue;
+                }
+                if allowed_origin.as_ref().map(|origin| origin != &resolved.origin()).unwrap_or(true) {
+                    let mut state = self.shared.borrow_mut();
+                    state.log_console("error", &format!("module {url}: cross-origin import blocked: {specifier}"));
+                    continue;
+                }
+                if !visited.insert(resolved.to_string()) {
+                    continue;
+                }
+                let fetched = {
+                    let mut state = self.shared.borrow_mut();
+                    state.http.request("GET", resolved.as_str(), &[], None, true, true)
+                };
+                match fetched {
+                    Ok(response) => queue.push_back((resolved.to_string(), response.text())),
+                    Err(err) => {
+                        let mut state = self.shared.borrow_mut();
+                        state.log_console("error", &format!("module {}: {}", resolved, err.message));
+                    }
+                }
+            }
+        }
+        graph
+    }
+
     fn collect_scripts(&self) -> Vec<chromatin_lite::js::ScriptSource> {
         let script_nodes = {
             let state = self.shared.borrow();
@@ -1072,6 +1132,7 @@ impl WorkerState {
             {
                 continue;
             }
+            let is_module = kind == "module";
             if let Some(src) = src.filter(|value| !value.trim().is_empty()) {
                 let resolved = match url::Url::parse(&base_url).and_then(|base| base.join(src.trim())) {
                     Ok(url) => url,
@@ -1084,6 +1145,11 @@ impl WorkerState {
                 let same_origin = url::Url::parse(&base_url)
                     .map(|base| base.origin() == resolved.origin())
                     .unwrap_or(false);
+                if is_module && !same_origin {
+                    let mut state = self.shared.borrow_mut();
+                    state.log_console("error", &format!("module {}: cross-origin script blocked", resolved));
+                    continue;
+                }
                 let fetched = {
                     let mut state = self.shared.borrow_mut();
                     state.http.request(
@@ -1097,9 +1163,18 @@ impl WorkerState {
                 };
                 match fetched {
                     Ok(response) => {
+                        let code = response.text();
+                        let name = resolved.to_string();
+                        let modules = if is_module {
+                            self.collect_module_graph(&name, &code, &base_url)
+                        } else {
+                            Vec::new()
+                        };
                         sources.push(chromatin_lite::js::ScriptSource {
-                            code: response.text(),
-                            name: resolved.to_string(),
+                            code,
+                            name,
+                            module: is_module,
+                            modules,
                         });
                     }
                     Err(err) => {
@@ -1107,10 +1182,21 @@ impl WorkerState {
                         state.log_console("error", &format!("script {}: {}", resolved, err.message));
                     }
                 }
+            } else if is_module {
+                let name = format!("{base_url}#inline-module-{node}");
+                let modules = self.collect_module_graph(&name, &inline_code, &base_url);
+                sources.push(chromatin_lite::js::ScriptSource {
+                    code: inline_code,
+                    name,
+                    module: true,
+                    modules,
+                });
             } else {
                 sources.push(chromatin_lite::js::ScriptSource {
                     code: inline_code,
                     name: "inline-script".to_string(),
+                    module: false,
+                    modules: Vec::new(),
                 });
             }
         }

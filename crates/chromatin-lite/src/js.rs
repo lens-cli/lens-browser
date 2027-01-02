@@ -62,9 +62,293 @@ fn init_v8() {
 }
 
 #[derive(Clone, Debug)]
+pub struct ModuleSource {
+    pub url: String,
+    pub code: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct ScriptSource {
     pub code: String,
     pub name: String,
+    pub module: bool,
+    pub modules: Vec<ModuleSource>,
+}
+
+thread_local! {
+    static MODULE_SOURCES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static MODULE_URLS: RefCell<HashMap<i32, String>> = RefCell::new(HashMap::new());
+    static MODULE_CACHE: RefCell<HashMap<String, v8::Global<v8::Module>>> = RefCell::new(HashMap::new());
+}
+
+struct ModuleStateGuard;
+
+impl Drop for ModuleStateGuard {
+    fn drop(&mut self) {
+        MODULE_CACHE.with(|cache| cache.borrow_mut().clear());
+        MODULE_URLS.with(|urls| urls.borrow_mut().clear());
+        MODULE_SOURCES.with(|sources| sources.borrow_mut().clear());
+    }
+}
+
+fn module_origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str) -> Option<v8::ScriptOrigin<'s>> {
+    let resource = v8::String::new(scope, name)?;
+    Some(v8::ScriptOrigin::new(
+        scope,
+        resource.into(),
+        0,
+        0,
+        false,
+        0,
+        None,
+        false,
+        false,
+        true,
+        None,
+    ))
+}
+
+fn module_resolve_callback<'s>(
+    context: v8::Local<'s, v8::Context>,
+    specifier: v8::Local<'s, v8::String>,
+    _import_attributes: v8::Local<'s, v8::FixedArray>,
+    referrer: v8::Local<'s, v8::Module>,
+) -> Option<v8::Local<'s, v8::Module>> {
+    v8::callback_scope!(unsafe scope, context);
+    let raw = specifier.to_rust_string_lossy(scope);
+    let referrer_hash = referrer.get_identity_hash().get();
+    let Some(base) = MODULE_URLS.with(|urls| urls.borrow().get(&referrer_hash).cloned()) else {
+        let message = v8::String::new(scope, "Module referrer is not registered").unwrap();
+        scope.throw_exception(message.into());
+        return None;
+    };
+    let resolved = match Url::parse(&base).and_then(|url| url.join(&raw)) {
+        Ok(url) => url.to_string(),
+        Err(_) => {
+            let message = v8::String::new(scope, &format!("Invalid module specifier: {raw}")).unwrap();
+            scope.throw_exception(message.into());
+            return None;
+        }
+    };
+    let cached = MODULE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&resolved)
+            .map(|global| v8::Local::new(scope, global))
+    });
+    if let Some(module) = cached {
+        return Some(module);
+    }
+    let Some(code) = MODULE_SOURCES.with(|sources| sources.borrow().get(&resolved).cloned()) else {
+        let message = v8::String::new(scope, &format!("Failed to load module: {resolved}")).unwrap();
+        scope.throw_exception(message.into());
+        return None;
+    };
+    let Some(code) = v8::String::new(scope, &code) else {
+        let message = v8::String::new(scope, &format!("Module source could not be encoded: {resolved}")).unwrap();
+        scope.throw_exception(message.into());
+        return None;
+    };
+    let origin = module_origin(scope, &resolved)?;
+    let mut source = v8::script_compiler::Source::new(code, Some(&origin));
+    let Some(module) = v8::script_compiler::compile_module(scope, &mut source) else {
+        return None;
+    };
+    let hash = module.get_identity_hash().get();
+    MODULE_URLS.with(|urls| urls.borrow_mut().insert(hash, resolved.clone()));
+    let global = v8::Global::new(scope, module);
+    MODULE_CACHE.with(|cache| cache.borrow_mut().insert(resolved, global));
+    Some(module)
+}
+
+fn is_ident_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+}
+
+fn is_ident_continue(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+}
+
+fn skip_js_string(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut index = start + 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            index += 2;
+            continue;
+        }
+        index += 1;
+        if byte == quote {
+            break;
+        }
+    }
+    index.min(bytes.len())
+}
+
+fn read_js_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+    let quote = bytes[start];
+    if quote != b'\'' && quote != b'"' && quote != b'`' {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut value = String::new();
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            index += 1;
+            if index < bytes.len() {
+                value.push(bytes[index] as char);
+                index += 1;
+            }
+            continue;
+        }
+        if byte == quote {
+            return Some((value, index + 1));
+        }
+        if byte == b'\n' && quote == b'`' {
+            value.push('\n');
+        } else {
+            value.push(byte as char);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn skip_ws_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index < bytes.len() && (bytes[index] as char).is_whitespace() {
+            index += 1;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn find_from_specifier(bytes: &[u8], mut index: usize) -> Option<(String, usize)> {
+    let mut depth = 0i32;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'/' && index + 1 < bytes.len() && (bytes[index + 1] == b'/' || bytes[index + 1] == b'*') {
+            index = skip_ws_comments(bytes, index);
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' || byte == b'`' {
+            index = skip_js_string(bytes, index);
+            continue;
+        }
+        if byte == b'{' || byte == b'(' || byte == b'[' {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if byte == b'}' || byte == b')' || byte == b']' {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+            index += 1;
+            continue;
+        }
+        if depth == 0 && byte == b';' {
+            return None;
+        }
+        if is_ident_start(byte) {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_ident_continue(bytes[index]) {
+                index += 1;
+            }
+            let word = &bytes[start..index];
+            if word == b"from" {
+                let next = skip_ws_comments(bytes, index);
+                if next < bytes.len() && (bytes[next] == b'\'' || bytes[next] == b'"') {
+                    if let Some((specifier, end)) = read_js_string(bytes, next) {
+                        return Some((specifier, end));
+                    }
+                }
+                continue;
+            }
+            if depth == 0 && (word == b"import" || word == b"export") {
+                return None;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
+pub fn extract_module_specifiers(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut specifiers = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'/' && index + 1 < bytes.len() && (bytes[index + 1] == b'/' || bytes[index + 1] == b'*') {
+            index = skip_ws_comments(bytes, index);
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' || byte == b'`' {
+            index = skip_js_string(bytes, index);
+            continue;
+        }
+        if !is_ident_start(byte) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len() && is_ident_continue(bytes[index]) {
+            index += 1;
+        }
+        let word = &bytes[start..index];
+        if word == b"import" {
+            let after = skip_ws_comments(bytes, index);
+            if after < bytes.len() && (bytes[after] == b'\'' || bytes[after] == b'"') {
+                if let Some((specifier, end)) = read_js_string(bytes, after) {
+                    if !specifier.is_empty() {
+                        specifiers.push(specifier);
+                    }
+                    index = end;
+                }
+            } else if after < bytes.len() && bytes[after] != b'(' {
+                if let Some((specifier, end)) = find_from_specifier(bytes, after) {
+                    if !specifier.is_empty() {
+                        specifiers.push(specifier);
+                    }
+                    index = end;
+                }
+            }
+        } else if word == b"export" {
+            let after = skip_ws_comments(bytes, index);
+            if after < bytes.len() && (bytes[after] == b'{' || bytes[after] == b'*') {
+                if let Some((specifier, end)) = find_from_specifier(bytes, after) {
+                    if !specifier.is_empty() {
+                        specifiers.push(specifier);
+                    }
+                    index = end;
+                }
+            }
+        }
+    }
+    specifiers
 }
 
 macro_rules! js_exception_message {
@@ -233,13 +517,76 @@ impl JsRuntime {
         self.eval_raw(source).map(|_| ())
     }
 
+    fn eval_module(&mut self, script: &ScriptSource) -> JsResult<()> {
+        MODULE_SOURCES.with(|sources| {
+            let mut map = sources.borrow_mut();
+            for module in &script.modules {
+                map.insert(module.url.clone(), module.code.clone());
+            }
+            map.insert(script.name.clone(), script.code.clone());
+        });
+        let (cancel, fired, join) = self.start_watchdog();
+        let outcome = self.with_context(|scope| {
+            v8::tc_scope!(let tc, scope);
+            let code = match v8::String::new(tc, &script.code) {
+                Some(code) => code,
+                None => return Err("Module source could not be encoded".to_string()),
+            };
+            let origin = match module_origin(tc, &script.name) {
+                Some(origin) => origin,
+                None => return Err("Module origin could not be created".to_string()),
+            };
+            let mut source = v8::script_compiler::Source::new(code, Some(&origin));
+            let module = match v8::script_compiler::compile_module(tc, &mut source) {
+                Some(module) => module,
+                None => return Err(js_exception_message!(tc, "SyntaxError")),
+            };
+            let hash = module.get_identity_hash().get();
+            MODULE_URLS.with(|urls| urls.borrow_mut().insert(hash, script.name.clone()));
+            let global = v8::Global::new(tc, module);
+            MODULE_CACHE.with(|cache| cache.borrow_mut().insert(script.name.clone(), global));
+            match module.instantiate_module(tc, module_resolve_callback) {
+                Some(true) => {}
+                _ => return Err(js_exception_message!(tc, "Module instantiation failed")),
+            }
+            if module.is_graph_async() {
+                return Err("top-level await is not supported in lite modules".to_string());
+            }
+            match module.evaluate(tc) {
+                Some(_) => Ok(()),
+                None => Err(js_exception_message!(tc, "Module evaluation failed")),
+            }
+        });
+        let terminated = self.stop_watchdog(cancel, fired, join);
+        if self.isolate.is_none() {
+            return Err("JS runtime is disposed".to_string());
+        }
+        if terminated {
+            return Err("js_timeout: script exceeded the configured execution time cap".to_string());
+        }
+        match outcome {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) if err.contains("terminated") => {
+                Err("js_timeout: script exceeded the configured execution time cap".to_string())
+            }
+            Ok(Err(err)) => Err(err),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn load_document_scripts(&mut self, scripts: &[ScriptSource]) -> JsResult<()> {
+        let _module_guard = ModuleStateGuard;
         for script in scripts {
             if script.code.trim().is_empty() {
                 continue;
             }
-            match self.eval_raw(&script.code) {
-                Ok(_) => {}
+            let result = if script.module {
+                self.eval_module(script)
+            } else {
+                self.eval_raw(&script.code).map(|_| ())
+            };
+            match result {
+                Ok(()) => {}
                 Err(err) if err.starts_with("js_timeout:") => return Err(err),
                 Err(err) => {
                     let mut state = self.state.borrow_mut();
@@ -1652,3 +1999,35 @@ XMLHttpRequest.prototype.send = function (body) {
 window.XMLHttpRequest = XMLHttpRequest;
 window.Promise = Promise;
 "#;
+
+#[cfg(test)]
+mod module_scanner_tests {
+    use super::extract_module_specifiers;
+
+    #[test]
+    fn extracts_static_import_and_export_specifiers_only() {
+        let source = r#"
+            // import "./comment.js";
+            const text = "import './string.js'";
+            import { a, b as c } from "./lib/a.js";
+            import "./side.js";
+            export { x } from './reexport.js';
+            export * as ns from "./star.js";
+            export const local = 1;
+            export function fn() { return "from './not-a-module.js'"; }
+            import(`./dynamic.js`);
+            import defaultExport from './default.js';
+        "#;
+        let specs = extract_module_specifiers(source);
+        assert_eq!(
+            specs,
+            vec![
+                "./lib/a.js",
+                "./side.js",
+                "./reexport.js",
+                "./star.js",
+                "./default.js"
+            ]
+        );
+    }
+}
