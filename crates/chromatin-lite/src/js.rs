@@ -1080,6 +1080,59 @@ fn dispatch_dom(state: &Rc<RefCell<PageState>>, payload: &Value) -> Result<Value
             let name = arg_str(payload, "name").unwrap_or("");
             Ok(json!(dom.has_attr(id, name)))
         }
+        "matches" => {
+            let id = node()?;
+            let selector = arg_str(payload, "selector").unwrap_or("");
+            Ok(json!(crate::css::matches_selector(dom, id, selector)))
+        }
+        "closest" => {
+            let id = node()?;
+            let selector = arg_str(payload, "selector").unwrap_or("");
+            let mut current = Some(id);
+            let mut found = Value::Null;
+            while let Some(candidate) = current {
+                if crate::css::matches_selector(dom, candidate, selector) {
+                    found = json!(candidate as u64);
+                    break;
+                }
+                current = dom.node(candidate).and_then(|item| item.parent);
+            }
+            Ok(found)
+        }
+        "layoutBox" => {
+            let id = node()?;
+            let layout = crate::layout::compute_layout(dom, 800.0).ok();
+            let Some(item) = layout.as_ref().and_then(|layout| layout.box_for(id)) else {
+                return Ok(Value::Null);
+            };
+            let border = item.style.border_width;
+            let inner_w = (item.width - 2.0 * border).max(0.0);
+            let inner_h = (item.height - 2.0 * border).max(0.0);
+            Ok(json!({
+                "x": item.x,
+                "y": item.y,
+                "width": item.width,
+                "height": item.height,
+                "visible": item.visible,
+                "offsetWidth": item.width.round(),
+                "offsetHeight": item.height.round(),
+                "offsetLeft": item.x.round(),
+                "offsetTop": item.y.round(),
+                "clientWidth": inner_w.round(),
+                "clientHeight": inner_h.round(),
+                "scrollWidth": inner_w.round(),
+                "scrollHeight": inner_h.round(),
+            }))
+        }
+        "elementFromPoint" => {
+            let x = payload.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = payload.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let layout = crate::layout::compute_layout(dom, 800.0).ok();
+            Ok(layout
+                .and_then(|layout| layout.hit_test(x, y))
+                .map(|id| json!(id as u64))
+                .unwrap_or(Value::Null))
+        }
         "getProperty" => {
             let id = node()?;
             let name = arg_str(payload, "name").unwrap_or("");
@@ -1742,6 +1795,7 @@ Object.defineProperties(NodeWrapper.prototype, {
   firstChild: { get: function () { return __wrap(this._epoch, __dom('firstChild', this._p())); } },
   lastChild: { get: function () { return __wrap(this._epoch, __dom('lastChild', this._p())); } },
   firstElementChild: { get: function () { var list = __dom('children', this._p()); return list.length ? __wrap(this._epoch, list[0]) : null; } },
+  lastElementChild: { get: function () { var list = __dom('children', this._p()); return list.length ? __wrap(this._epoch, list[list.length - 1]) : null; } },
   parentNode: { get: function () { return __wrap(this._epoch, __dom('parentNode', this._p())); } },
   parentElement: { get: function () { return __wrap(this._epoch, __dom('parentElement', this._p())); } },
   nextSibling: { get: function () { return __wrap(this._epoch, __dom('nextSibling', this._p())); } },
@@ -1753,6 +1807,21 @@ Object.defineProperties(NodeWrapper.prototype, {
       return node;
     }
   },
+  previousElementSibling: {
+    get: function () {
+      var node = this.previousSibling;
+      while (node && node.nodeType !== 1) node = node.previousSibling;
+      return node;
+    }
+  },
+  offsetWidth: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.offsetWidth : 0; } },
+  offsetHeight: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.offsetHeight : 0; } },
+  offsetLeft: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.offsetLeft : 0; } },
+  offsetTop: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.offsetTop : 0; } },
+  clientWidth: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.clientWidth : 0; } },
+  clientHeight: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.clientHeight : 0; } },
+  scrollWidth: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.scrollWidth : 0; } },
+  scrollHeight: { get: function () { var box = __dom('layoutBox', this._p()); return box ? box.scrollHeight : 0; } },
   ownerDocument: { get: function () { return document; } },
   style: { get: function () { if (!this._styleProxy) this._styleProxy = __styleProxy(this); return this._styleProxy; } },
   classList: { get: function () { return __classList(this); } }
@@ -1818,9 +1887,27 @@ NodeWrapper.prototype.dispatchEvent = function (event) {
 NodeWrapper.prototype.click = function () { this.dispatchEvent(__makeEvent('click')); };
 NodeWrapper.prototype.focus = function () { if (document) document._activeElement = this; };
 NodeWrapper.prototype.blur = function () { if (document && document._activeElement === this) document._activeElement = null; };
-NodeWrapper.prototype.getBoundingClientRect = function () {
-  return { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+NodeWrapper.prototype.matches = function (selector) {
+  return Boolean(__dom('matches', this._p({ selector: String(selector) })));
 };
+NodeWrapper.prototype.closest = function (selector) {
+  var id = __dom('closest', this._p({ selector: String(selector) }));
+  return id === null ? null : __wrap(this._epoch, id);
+};
+NodeWrapper.prototype.getBoundingClientRect = function () {
+  var box = __dom('layoutBox', this._p());
+  if (!box) box = { x: 0, y: 0, width: 0, height: 0 };
+  var rect = {
+    x: box.x, y: box.y, left: box.x, top: box.y,
+    width: box.width, height: box.height,
+    right: box.x + box.width, bottom: box.y + box.height
+  };
+  rect.toJSON = function () {
+    return { x: this.x, y: this.y, left: this.left, top: this.top, width: this.width, height: this.height, right: this.right, bottom: this.bottom };
+  };
+  return rect;
+};
+NodeWrapper.prototype.scrollIntoView = function () {};
 
 function __styleProxy(el) {
   return new Proxy({}, {
@@ -1949,6 +2036,14 @@ DocumentWrapper.prototype.getElementsByClassName = function (names) {
   return parts.length ? this.querySelectorAll(parts.join('')) : [];
 };
 DocumentWrapper.prototype.createElement = function (tag) { return __wrap(this._epoch, __dom('createElement', this._p({ tag: String(tag) }))); };
+DocumentWrapper.prototype.elementFromPoint = function (x, y) {
+  var id = __dom('elementFromPoint', this._p({ x: Number(x), y: Number(y) }));
+  return id === null ? null : __wrap(this._epoch, id);
+};
+DocumentWrapper.prototype.elementsFromPoint = function (x, y) {
+  var element = this.elementFromPoint(x, y);
+  return element ? [element] : [];
+};
 DocumentWrapper.prototype.createTextNode = function (text) { return __wrap(this._epoch, __dom('createTextNode', this._p({ text: String(text) }))); };
 DocumentWrapper.prototype.createComment = function (text) { return __wrap(this._epoch, __dom('createComment', this._p({ text: String(text) }))); };
 DocumentWrapper.prototype.addEventListener = function (type, fn, options) { if (typeof fn === 'function') __addListener('document', String(type), fn, options); };
@@ -2035,6 +2130,11 @@ window.URL = URL;
 window.URLSearchParams = URLSearchParams;
 window.performance = performance;
 window.history = history;
+window.innerWidth = 800;
+window.innerHeight = 600;
+window.outerWidth = 800;
+window.outerHeight = 600;
+window.devicePixelRatio = 1;
 window.removeEventListener = function (type, fn) { __removeListener('window', String(type), fn); };
 window.dispatchEvent = function (event) {
   if (!event || !event.type) return true;

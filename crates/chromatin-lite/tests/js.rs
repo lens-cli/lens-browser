@@ -871,6 +871,49 @@ document.getElementById('out').textContent = out.join(';');
     let _ = child.wait();
 }
 
+#[test]
+fn dom_geometry_matching_and_element_from_point_work() {
+    let port = serve(|request, _| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let body = if path == "/geometry" {
+            r#"<!doctype html><html><head><style>
+                body { margin: 0px; }
+                #box { width: 120px; height: 40px; padding: 5px; border: 2px solid #000000; margin-top: 10px; }
+            </style></head><body><div id="box"><span id="inner" class="item">X</span><span id="next">N</span></div></body></html>"#.to_string()
+        } else {
+            "<p>NOT_FOUND</p>".to_string()
+        };
+        (200, vec![("Content-Type".to_string(), "text/html".to_string())], body)
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/geometry") }), Some(&session)).unwrap();
+    let evaluated = cdp
+        .send(
+            "Runtime.evaluate",
+            json!({
+                "expression": "JSON.stringify((function(){ var box = document.getElementById('box'); var inner = document.getElementById('inner'); var next = document.getElementById('next'); var rect = box.getBoundingClientRect(); var innerRect = inner.getBoundingClientRect(); return { rect: [rect.x, rect.y, rect.width, rect.height, rect.right, rect.bottom], offset: [box.offsetWidth, box.offsetHeight, box.offsetLeft, box.offsetTop], client: [box.clientWidth, box.clientHeight, box.scrollWidth, box.scrollHeight], inner: [innerRect.x, innerRect.y], matches: box.matches('#box') && inner.matches('.item') && !inner.matches('.nope'), closest: inner.closest('#box') === box && inner.closest('.missing') === null, siblings: box.firstElementChild === inner && box.lastElementChild === next && inner.nextElementSibling === next && next.previousElementSibling === inner, point: document.elementFromPoint(50, 30) === box, none: document.elementFromPoint(999, 999) === null, win: [window.innerWidth, window.innerHeight, window.devicePixelRatio] }; })())"
+            }),
+            Some(&session),
+        )
+        .unwrap();
+    let value = evaluated["result"]["value"].as_str().unwrap_or("");
+    let parsed: Value = serde_json::from_str(value).unwrap_or_else(|_| panic!("invalid geometry JSON: {evaluated}"));
+    assert_eq!(parsed["rect"], json!([0, 10, 134, 54, 134, 64]), "{parsed}");
+    assert_eq!(parsed["offset"], json!([134, 54, 0, 10]), "{parsed}");
+    assert_eq!(parsed["client"], json!([130, 50, 130, 50]), "{parsed}");
+    assert_eq!(parsed["inner"], json!([7, 17]), "{parsed}");
+    assert_eq!(parsed["matches"], json!(true), "{parsed}");
+    assert_eq!(parsed["closest"], json!(true), "{parsed}");
+    assert_eq!(parsed["siblings"], json!(true), "{parsed}");
+    assert_eq!(parsed["point"], json!(true), "{parsed}");
+    assert_eq!(parsed["none"], json!(true), "{parsed}");
+    assert_eq!(parsed["win"], json!([800, 600, 1]), "{parsed}");
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }
