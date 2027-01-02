@@ -1356,30 +1356,64 @@ impl<'a> Placer<'a> {
         let (items, absolute_children) = self.collect_flex_items(node, container_style);
         let mut used = explicit_content_height.unwrap_or(0.0);
         if !items.is_empty() {
+            let area_template = &container_style.grid_template_areas;
+            let area_rows_count = area_template.len();
+            let area_cols_count = area_template.iter().map(Vec::len).max().unwrap_or(0);
             let mut tracks: Vec<GridTrack> = if container_style.grid_template_columns.is_empty() {
-                vec![GridTrack::Auto]
+                if area_cols_count > 0 {
+                    vec![GridTrack::Auto; area_cols_count]
+                } else {
+                    vec![GridTrack::Auto]
+                }
             } else {
                 container_style.grid_template_columns.clone()
             };
-            let mut columns = tracks.len().max(1);
+            let mut columns = tracks.len().max(area_cols_count).max(1);
             let column_gap = container_style.gap_column;
             let row_gap = container_style.gap_row;
-            let item_spans: Vec<(usize, usize, Option<usize>, Option<usize>)> = items
-                .iter()
-                .map(|item| {
-                    let col_span = match (item.style.grid_column_start, item.style.grid_column_end) {
-                        (Some(start), Some(end)) if end > start => (end - start) as usize,
-                        _ => item.style.grid_column_span.max(1),
-                    };
-                    let row_span = match (item.style.grid_row_start, item.style.grid_row_end) {
-                        (Some(start), Some(end)) if end > start => (end - start) as usize,
-                        _ => item.style.grid_row_span.max(1),
-                    };
-                    let col_start = item.style.grid_column_start.and_then(|line| if line >= 1 { Some((line - 1) as usize) } else { None });
-                    let row_start = item.style.grid_row_start.and_then(|line| if line >= 1 { Some((line - 1) as usize) } else { None });
-                    (col_span, row_span, col_start, row_start)
-                })
-                .collect();
+            let area_bounds = |name: &str| -> Option<(usize, usize, usize, usize)> {
+                let mut min_row = usize::MAX;
+                let mut min_col = usize::MAX;
+                let mut max_row = 0usize;
+                let mut max_col = 0usize;
+                for (row_index, row) in area_template.iter().enumerate() {
+                    for (col_index, cell) in row.iter().enumerate() {
+                        if cell == name {
+                            min_row = min_row.min(row_index);
+                            min_col = min_col.min(col_index);
+                            max_row = max_row.max(row_index);
+                            max_col = max_col.max(col_index);
+                        }
+                    }
+                }
+                if min_row == usize::MAX {
+                    None
+                } else {
+                    Some((min_row, min_col, max_row - min_row + 1, max_col - min_col + 1))
+                }
+            };
+            let mut item_spans: Vec<(usize, usize, Option<usize>, Option<usize>)> = Vec::with_capacity(items.len());
+            for item in &items {
+                let mut col_span = match (item.style.grid_column_start, item.style.grid_column_end) {
+                    (Some(start), Some(end)) if end > start => (end - start) as usize,
+                    _ => item.style.grid_column_span.max(1),
+                };
+                let mut row_span = match (item.style.grid_row_start, item.style.grid_row_end) {
+                    (Some(start), Some(end)) if end > start => (end - start) as usize,
+                    _ => item.style.grid_row_span.max(1),
+                };
+                let mut col_start = item.style.grid_column_start.and_then(|line| if line >= 1 { Some((line - 1) as usize) } else { None });
+                let mut row_start = item.style.grid_row_start.and_then(|line| if line >= 1 { Some((line - 1) as usize) } else { None });
+                if let Some(name) = &item.style.grid_area {
+                    if let Some((row, col, rows, cols)) = area_bounds(name) {
+                        row_start = Some(row);
+                        col_start = Some(col);
+                        row_span = rows;
+                        col_span = cols;
+                    }
+                }
+                item_spans.push((col_span, row_span, col_start, row_start));
+            }
             for &(col_span, _, col_start, _) in &item_spans {
                 columns = columns.max(col_span);
                 if let Some(start) = col_start {
@@ -1475,7 +1509,13 @@ impl<'a> Placer<'a> {
                     cursor_col += 1;
                 }
             }
-            let rows = placements.iter().map(|(row, _, row_span, _)| row + row_span).max().unwrap_or(0).max(1);
+            let rows = placements
+                .iter()
+                .map(|(row, _, row_span, _)| row + row_span)
+                .max()
+                .unwrap_or(0)
+                .max(area_rows_count)
+                .max(1);
             let gaps_width = if columns > 1 { column_gap * (columns - 1) as f64 } else { 0.0 };
             let mut column_widths = vec![0.0f64; columns];
             let mut total_fr = 0.0;

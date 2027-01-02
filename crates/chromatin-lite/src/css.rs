@@ -41,6 +41,8 @@ pub struct ComputedStyle {
     pub order: i32,
     pub grid_template_columns: Vec<GridTrack>,
     pub grid_template_rows: Vec<GridTrack>,
+    pub grid_template_areas: Vec<Vec<String>>,
+    pub grid_area: Option<String>,
     pub grid_column_start: Option<i32>,
     pub grid_column_end: Option<i32>,
     pub grid_column_span: usize,
@@ -312,6 +314,8 @@ impl StyleSheet {
             order: 0,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_template_areas: Vec::new(),
+            grid_area: None,
             grid_column_start: None,
             grid_column_end: None,
             grid_column_span: 1,
@@ -660,6 +664,27 @@ impl StyleSheet {
                         style.unsupported = Some(format!("unsupported grid-template-rows: {lower}"));
                     }
                 }
+                "grid-template-areas" => {
+                    if lower == "none" {
+                        style.grid_template_areas.clear();
+                    } else if let Some(areas) = parse_grid_area_templates(&value) {
+                        style.grid_template_areas = areas;
+                    } else {
+                        style.unsupported = Some(format!("unsupported grid-template-areas: {lower}"));
+                    }
+                }
+                "grid-area" => {
+                    let trimmed = value.trim();
+                    if trimmed.eq_ignore_ascii_case("auto") {
+                        style.grid_area = None;
+                    } else if trimmed.contains('/') {
+                        if !apply_grid_area(trimmed, &mut style) {
+                            style.unsupported = Some(format!("unsupported grid-area: {trimmed}"));
+                        }
+                    } else {
+                        style.grid_area = Some(trimmed.to_string());
+                    }
+                }
                 "grid-column" => {
                     if !apply_grid_placement(&lower, true, &mut style) {
                         style.unsupported = Some(format!("unsupported grid-column: {lower}"));
@@ -700,8 +725,8 @@ impl StyleSheet {
                     Some(GridLineSpec::Span(span)) => style.grid_row_span = span,
                     None => style.unsupported = Some(format!("unsupported grid-row-end: {lower}")),
                 },
-                "grid-template-areas" | "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" | "grid-area" => {
-                    if !(name == "grid-template-areas" && lower == "none") && !(name == "grid-auto-flow" && lower == "row") {
+                "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" => {
+                    if !(name == "grid-auto-flow" && lower == "row") {
                         style.unsupported = Some(format!("unsupported CSS property: {name}: {lower}"));
                     }
                 }
@@ -890,6 +915,88 @@ fn apply_grid_placement(value: &str, column: bool, style: &mut ComputedStyle) ->
         style.grid_row_end = end;
         style.grid_row_span = span;
     }
+    true
+}
+
+fn parse_grid_area_templates(value: &str) -> Option<Vec<Vec<String>>> {
+    let mut rows = Vec::new();
+    let mut chars = value.chars().peekable();
+    loop {
+        while let Some(ch) = chars.peek().copied() {
+            if ch.is_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let Some(quote) = chars.peek().copied() else { break };
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        chars.next();
+        let mut text = String::new();
+        loop {
+            let ch = chars.next()?;
+            if ch == '\\' {
+                text.push(chars.next()?);
+            } else if ch == quote {
+                break;
+            } else {
+                text.push(ch);
+            }
+        }
+        let cells: Vec<String> = text
+            .split_whitespace()
+            .map(|cell| if cell.chars().all(|ch| ch == '.') { String::new() } else { cell.to_string() })
+            .collect();
+        if cells.is_empty() {
+            return None;
+        }
+        rows.push(cells);
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let columns = rows[0].len();
+    if rows.iter().any(|row| row.len() != columns) {
+        return None;
+    }
+    Some(rows)
+}
+
+fn apply_grid_area(value: &str, style: &mut ComputedStyle) -> bool {
+    let parts: Vec<&str> = value.split('/').map(str::trim).collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let specs: Vec<GridLineSpec> = match parts.iter().map(|part| parse_grid_line_spec(&part.to_ascii_lowercase())).collect::<Option<Vec<_>>>() {
+        Some(specs) => specs,
+        None => return false,
+    };
+    let line_or_none = |spec: &GridLineSpec| -> Option<Option<i32>> {
+        match spec {
+            GridLineSpec::Auto => Some(None),
+            GridLineSpec::Line(line) => Some(Some(*line)),
+            GridLineSpec::Span(_) => None,
+        }
+    };
+    let row_start = match line_or_none(&specs[0]) { Some(value) => value, None => return false };
+    let col_start = match line_or_none(&specs[1]) { Some(value) => value, None => return false };
+    let row_end = match line_or_none(&specs[2]) { Some(value) => value, None => return false };
+    let col_end = match line_or_none(&specs[3]) { Some(value) => value, None => return false };
+    style.grid_row_start = row_start;
+    style.grid_row_end = row_end;
+    style.grid_row_span = match (row_start, row_end) {
+        (Some(start), Some(end)) if end > start => (end - start) as usize,
+        _ => 1,
+    };
+    style.grid_column_start = col_start;
+    style.grid_column_end = col_end;
+    style.grid_column_span = match (col_start, col_end) {
+        (Some(start), Some(end)) if end > start => (end - start) as usize,
+        _ => 1,
+    };
+    style.grid_area = None;
     true
 }
 

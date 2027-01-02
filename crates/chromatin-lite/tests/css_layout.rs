@@ -447,15 +447,43 @@ fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
     assert!((g4.y - 50.0).abs() < 0.01, "second row y: {}", g4.y);
     assert!((g4.x - 25.0).abs() < 0.01 && (g4.width - 50.0).abs() < 0.01 && (g4.height - 10.0).abs() < 0.01, "justify-self center: {:?}", (g4.x, g4.width, g4.height));
 
-    let grid_areas = r#"<!doctype html><html><body><div style="display: grid; grid-template-areas: 'a b'"><div>x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(grid_areas, 1), 800.0).unwrap_err();
+    let auto_flow = r#"<!doctype html><html><body><div style="display: grid; grid-auto-flow: column"><div>x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(auto_flow, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("grid-template-areas"), "{}", err.message);
+    assert!(err.message.contains("grid-auto-flow"), "{}", err.message);
 
-    let area = r#"<!doctype html><html><body><div style="display: grid; grid-template-columns: 1fr 1fr"><div style="grid-area: 1 / 1 / 2 / 3">x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(area, 1), 800.0).unwrap_err();
+    let auto_rows = r#"<!doctype html><html><body><div style="display: grid; grid-auto-rows: 10px"><div>x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(auto_rows, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("grid-area"), "{}", err.message);
+    assert!(err.message.contains("grid-auto-rows"), "{}", err.message);
+}
+
+#[test]
+fn grid_template_areas_and_named_area_placement() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #layout { display: grid; width: 300px; grid-template-columns: 100px 1fr; grid-template-rows: 40px 100px; gap: 10px; grid-template-areas: "header header" "side main"; }
+        #header { grid-area: header; }
+        #side { grid-area: side; }
+        #main { grid-area: main; }
+        #slash { grid-area: 2 / 2 / 3 / 3; height: 20px; }
+    </style></head><body>
+        <div id="layout"><div id="header"></div><div id="side"></div><div id="main"></div><div id="slash"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let header = box_of("#header");
+    assert!((header.x - 0.0).abs() < 0.01 && (header.y - 0.0).abs() < 0.01 && (header.width - 300.0).abs() < 0.01 && (header.height - 40.0).abs() < 0.01, "header area: {:?}", (header.x, header.y, header.width, header.height));
+    let side = box_of("#side");
+    assert!((side.x - 0.0).abs() < 0.01 && (side.y - 50.0).abs() < 0.01 && (side.width - 100.0).abs() < 0.01 && (side.height - 100.0).abs() < 0.01, "side area: {:?}", (side.x, side.y, side.width, side.height));
+    let main = box_of("#main");
+    assert!((main.x - 110.0).abs() < 0.01 && (main.y - 50.0).abs() < 0.01 && (main.width - 190.0).abs() < 0.01 && (main.height - 100.0).abs() < 0.01, "main area: {:?}", (main.x, main.y, main.width, main.height));
+    let slash = box_of("#slash");
+    assert!((slash.x - 110.0).abs() < 0.01 && (slash.y - 50.0).abs() < 0.01 && (slash.width - 190.0).abs() < 0.01 && (slash.height - 20.0).abs() < 0.01, "slash grid-area: {:?}", (slash.x, slash.y, slash.width, slash.height));
 }
 
 #[test]
