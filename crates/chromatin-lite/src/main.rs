@@ -1049,6 +1049,7 @@ impl WorkerState {
             .ok()
             .map(|url| url.origin())
             .or_else(|| url::Url::parse(entry_url).ok().map(|url| url.origin()));
+        let allowed_origin_lock = allowed_origin.as_ref().map(|origin| origin.ascii_serialization());
         let mut graph = Vec::new();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
@@ -1089,7 +1090,10 @@ impl WorkerState {
                 }
                 let fetched = {
                     let mut state = self.shared.borrow_mut();
-                    state.http.request("GET", resolved.as_str(), &[], None, true, true)
+                    let previous_lock = state.http.redirect_origin_lock.replace(allowed_origin_lock.clone().unwrap_or_default());
+                    let result = state.http.request("GET", resolved.as_str(), &[], None, true, true);
+                    state.http.redirect_origin_lock = previous_lock;
+                    result
                 };
                 match fetched {
                     Ok(response) => queue.push_back((resolved.to_string(), response.text())),
@@ -1152,14 +1156,23 @@ impl WorkerState {
                 }
                 let fetched = {
                     let mut state = self.shared.borrow_mut();
-                    state.http.request(
+                    let previous_lock = if is_module {
+                        state.http.redirect_origin_lock.replace(resolved.origin().ascii_serialization())
+                    } else {
+                        None
+                    };
+                    let result = state.http.request(
                         "GET",
                         resolved.as_str(),
                         &[],
                         None,
                         same_origin,
                         same_origin,
-                    )
+                    );
+                    if is_module {
+                        state.http.redirect_origin_lock = previous_lock;
+                    }
+                    result
                 };
                 match fetched {
                     Ok(response) => {

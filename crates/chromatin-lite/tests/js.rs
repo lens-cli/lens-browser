@@ -641,15 +641,24 @@ fn module_loader_rejects_file_cross_origin_and_dynamic_imports() {
             "/file.html" => r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import 'file:///etc/passwd'; document.getElementById('out').textContent = 'LEAK';</script></body></html>"#.to_string(),
             "/cross.html" => format!(r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import value from 'http://127.0.0.1:{port_b}/evil.js'; document.getElementById('out').textContent = 'LEAK:' + value;</script></body></html>"#),
             "/dynamic.html" => r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import('file:///etc/passwd').then(function(){ document.getElementById('out').textContent = 'DYN_OK'; }).catch(function(e){ document.getElementById('out').textContent = 'DYN_REJECTED'; });</script></body></html>"#.to_string(),
+            "/redirect.html" => r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module" src="/redirect-module.js"></script></body></html>"#.to_string(),
+            "/redirect-module.js" => String::new(),
             _ => "<p>NOT_FOUND</p>".to_string(),
         };
+        if path == "/redirect-module.js" {
+            return (
+                302,
+                vec![("Location".to_string(), format!("http://127.0.0.1:{port_b}/evil.js"))],
+                String::new(),
+            );
+        }
         (200, vec![("Content-Type".to_string(), "text/html".to_string())], body)
     });
     let (mut child, endpoint) = start_server(&[]);
     let mut cdp = CdpClient::connect(&endpoint).unwrap();
     let (_target, session) = create_page(&mut cdp);
 
-    for path in ["/file.html", "/cross.html"] {
+    for path in ["/file.html", "/cross.html", "/redirect.html"] {
         cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port_a}{path}") }), Some(&session)).unwrap();
         let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
         let text = text["text"].as_str().unwrap().to_string();

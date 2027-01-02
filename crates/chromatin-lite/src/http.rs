@@ -306,6 +306,7 @@ impl FetchResponse {
 pub struct HttpClient {
     pub config: FetchConfig,
     pub cookies: CookieJar,
+    pub redirect_origin_lock: Option<String>,
 }
 
 impl HttpClient {
@@ -313,6 +314,7 @@ impl HttpClient {
         Self {
             config,
             cookies: CookieJar::new(),
+            redirect_origin_lock: None,
         }
     }
 
@@ -355,6 +357,11 @@ impl HttpClient {
         let mut current_method = method.to_ascii_uppercase();
         let mut current_body = body.map(|value| value.to_vec());
         for _ in 0..=self.config.max_redirects {
+            if let Some(allowed) = &self.redirect_origin_lock {
+                if current.origin().ascii_serialization() != *allowed {
+                    return Err(FetchError::new("redirect_blocked", "Cross-origin redirect blocked."));
+                }
+            }
             validate_url(&current, &self.config)?;
             let mut request = agent.request(&current_method, current.as_str());
             let mut has_user_agent = false;
