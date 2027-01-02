@@ -21,6 +21,7 @@ pub fn chromium_launch_args(chrome_dir: &Path, mode: &str, extra_args: &[String]
         "--mute-audio".to_string(),
         "--no-sandbox".to_string(),
         "--disable-gpu".to_string(),
+        "--enable-unsafe-swiftshader".to_string(),
     ];
     if mode != "headed" {
         args.push("--headless=new".to_string());

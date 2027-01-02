@@ -218,7 +218,9 @@ dependencies = [
 name = "chromatin"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "chromatin-core",
+ "png",
  "rand 0.8.8",
  "serde_json",
 ]

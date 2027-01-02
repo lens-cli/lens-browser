@@ -1,16 +1,164 @@
 {
-  "schemaVersion": 1,
-  "generatedAt": "2027-01-01T17:30:00Z",
   "baseline": "benchmarks/chromium-headless-baseline.json",
-  "note": "Extraction parity is verified by crates/chromatin-lite/tests/corpus.rs and tests/js.rs. Lite layout/render supports the documented CSS subset (UA block margins/headings, 1-4 value box shorthands, text-align, font-weight, percent/max widths, content-box/border-box, auto margins, em/rem/percent units, visibility overrides) and fails explicitly outside it; pages outside the subset route to Chromium. PNG typography uses the built-in bitmap font, so pixel parity is structural/box-level, not glyph-exact. Chromium pixel diffing is not gated in CI yet.",
+  "generatedAt": "2027-01-02",
+  "generator": "cargo test -p chromatin --test visual_parity -- --ignored --test-threads=1",
+  "note": "Pixel diff ratios compare lite PNG rendering against Chromium headless at 800x600 (deviceScaleFactor 1) per corpus page. Lite PNG uses the built-in bitmap font, so text pixels differ from Chromium's antialiased system fonts; ratios track structural/layout fidelity and regressions, not glyph-exact parity. Unsupported lite pages route to Chromium and are reported without a pixel ratio.",
   "pages": [
-    { "id": "static", "path": "/static.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "static-form", "path": "/static-form.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "js-xhr", "path": "/js-xhr.html", "extractionParity": true, "liteRender": "supported-after-js", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "spa", "path": "/spa.html", "extractionParity": true, "liteRender": "supported-after-js", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "auth", "path": "/auth.html", "extractionParity": true, "liteRender": "supported-static", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "interaction", "path": "/interaction.html", "extractionParity": true, "liteRender": "supported-static-interaction", "visualParity": "layout-structure-verified-text-metrics-bitmap" },
-    { "id": "render-basic", "path": "/render-basic.html", "extractionParity": true, "liteRender": "supported", "visualParity": "box-colors-and-text-placement-verified-in-lite-render-tests" },
-    { "id": "render-unsupported", "path": "/render-unsupported.html", "extractionParity": true, "liteRender": "unsupported-capability", "visualParity": "chromium-only" }
-  ]
+    {
+      "chromiumPngBytes": 10395,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "static",
+      "litePngBytes": 16597,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 3.73,
+      "path": "/static.html",
+      "pixelDiffRatio": 0.0165,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 6991,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "static-form",
+      "litePngBytes": 15462,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 1.08,
+      "path": "/static-form.html",
+      "pixelDiffRatio": 0.0056,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 10452,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "auth",
+      "litePngBytes": 16611,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 4.91,
+      "path": "/auth.html",
+      "pixelDiffRatio": 0.021,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 6875,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "interaction",
+      "litePngBytes": 46557,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 11.1,
+      "path": "/interaction.html",
+      "pixelDiffRatio": 0.0446,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 4867,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "js-xhr",
+      "litePngBytes": 55527,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 14.19,
+      "path": "/js-xhr.html",
+      "pixelDiffRatio": 0.0561,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 4854,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "spa",
+      "litePngBytes": 52897,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 13.62,
+      "path": "/spa.html",
+      "pixelDiffRatio": 0.0538,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumPngBytes": 7177,
+      "chromiumRender": "supported",
+      "chromiumSize": [
+        800,
+        600
+      ],
+      "comparedPixels": 480000,
+      "extractionParity": true,
+      "id": "render-basic",
+      "litePngBytes": 14727,
+      "liteRender": "supported-static",
+      "liteSize": [
+        800,
+        600
+      ],
+      "meanAbsDiff": 0.95,
+      "path": "/render-basic.html",
+      "pixelDiffRatio": 0.0051,
+      "visualParity": "pixel-diff-tracked-bitmap-font"
+    },
+    {
+      "chromiumRender": "supported",
+      "extractionParity": true,
+      "id": "render-unsupported",
+      "liteRender": "unsupported-capability",
+      "path": "/render-unsupported.html",
+      "visualParity": "chromium-only"
+    }
+  ],
+  "schemaVersion": 2
 }
