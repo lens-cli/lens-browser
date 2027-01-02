@@ -97,11 +97,10 @@ CHROMATIN_VISUAL_PARITY_OUT=$PWD/benchmarks/visual-parity.json \
 
 Reproduce: `CHROMATIN_AUDIT_OUT=benchmarks/lite-page-audit.json cargo test -p chromatin --test lite_page_audit -- --ignored --test-threads=1` (optional `CHROMATIN_AUDIT_URLS` overrides the default 5-URL sample).
 
-- Sample: example.com, IANA example-domains, MDN Web Docs home, Hacker News, python.org. Chromium opened 5/5; lite opened 3/5; titles matched 3/3 for opened pages.
-- Lite layout: 1 ok, 2 unsupported, 0 errors. Both unsupported layouts (IANA, python.org) failed on `unsupported element <img> for lite layout/rendering`.
-- Text parity (word-set Jaccard vs Chromium innerText): IANA 1.0, python.org 0.6362, example.com 0.1818 (mean 0.606 over 3 compared pages).
-- Lite open failures: MDN `timeout: worker exceeded 30000 ms cap`; Hacker News `timeout: tls connection init failed: Resource temporarily unavailable (os error 35)`.
-- Follow-ups from data: support image-safe layout (or split layout vs render unsupported) since `<img>` blocks layout on common pages; investigate MDN worker stall and TLS EAGAIN; inspect example.com text-extraction divergence.
+- Latest refresh after image-placeholder and table layout: sample = example.com, IANA example-domains, MDN Web Docs home, Hacker News, python.org. Chromium opened 5/5; lite opened 5/5; titles matched 5/5.
+- Lite layout: 4 ok, 1 unsupported, 0 errors. MDN was the only unsupported layout: `unsupported element <svg> for lite layout/rendering`. IANA and python.org now lay out (previously blocked by `<img>` and `<table>`).
+- Text parity (word-set Jaccard vs Chromium innerText over all 5): IANA 1.0, MDN 0.7653, python.org 0.6362, example.com 0.1818, Hacker News 0.0159 (mean 0.5198).
+- Follow-ups from data: SVG is the remaining layout blocker on MDN; investigate low text parity on example.com/Hacker News (likely dynamic or bot/blocked Chromium content) before treating those as extraction regressions.
 
 ## S028 security matrices
 
