@@ -424,15 +424,63 @@ fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
     assert!((g4.y - 50.0).abs() < 0.01, "second row y: {}", g4.y);
     assert!((g4.x - 25.0).abs() < 0.01 && (g4.width - 50.0).abs() < 0.01 && (g4.height - 10.0).abs() < 0.01, "justify-self center: {:?}", (g4.x, g4.width, g4.height));
 
-    let grid_rows = r#"<!doctype html><html><body><div style="display: grid; grid-template-rows: 100px"><div>x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(grid_rows, 1), 800.0).unwrap_err();
+    let grid_areas = r#"<!doctype html><html><body><div style="display: grid; grid-template-areas: 'a b'"><div>x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(grid_areas, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("grid-template-rows"), "{}", err.message);
+    assert!(err.message.contains("grid-template-areas"), "{}", err.message);
 
-    let spanning = r#"<!doctype html><html><body><div style="display: grid; grid-template-columns: 1fr 1fr"><div style="grid-column: span 2">x</div></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(spanning, 1), 800.0).unwrap_err();
+    let area = r#"<!doctype html><html><body><div style="display: grid; grid-template-columns: 1fr 1fr"><div style="grid-area: 1 / 1 / 2 / 3">x</div></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(area, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("grid-column"), "{}", err.message);
+    assert!(err.message.contains("grid-area"), "{}", err.message);
+}
+
+#[test]
+fn grid_template_rows_and_item_spans_place_items() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #grid { display: grid; width: 320px; height: 200px; grid-template-columns: repeat(3, 1fr); grid-template-rows: 50px 1fr; gap: 10px; }
+        #wide { grid-column: 1 / 3; grid-row: 1; height: 20px; }
+        #third { grid-column: 3; grid-row: 1; height: 20px; }
+        #tall { grid-column: 1; grid-row: 2 / span 2; height: 20px; }
+        #last { grid-column: 2 / span 2; grid-row: 3; height: 15px; }
+    </style></head><body>
+        <div id="grid"><div id="wide"></div><div id="third"></div><div id="tall"></div><div id="last"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let wide = box_of("#wide");
+    let third = box_of("#third");
+    let tall = box_of("#tall");
+    let last = box_of("#last");
+    assert!((wide.x - 0.0).abs() < 0.01 && (wide.width - 210.0).abs() < 0.01, "wide: {:?}", (wide.x, wide.width));
+    assert!((third.x - 220.0).abs() < 0.01 && (third.width - 100.0).abs() < 0.01, "third: {:?}", (third.x, third.width));
+    assert!((wide.y - 0.0).abs() < 0.01 && (third.y - 0.0).abs() < 0.01, "row1 y: {:?}", (wide.y, third.y));
+    assert!((tall.x - 0.0).abs() < 0.01 && (tall.y - 60.0).abs() < 0.01, "tall: {:?}", (tall.x, tall.y));
+    assert!((last.x - 110.0).abs() < 0.01 && (last.y - 185.0).abs() < 0.01 && (last.width - 210.0).abs() < 0.01, "last: {:?}", (last.x, last.y, last.width));
+
+    let autos = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #span { display: grid; width: 190px; grid-template-columns: 60px 60px 60px; gap: 5px; }
+        #s1, #s2, #s3 { height: 10px; }
+        #s2 { grid-column: span 2; }
+        #s3 { grid-column: span 2; }
+    </style></head><body><div id="span"><div id="s1"></div><div id="s2"></div><div id="s3"></div></div></body></html>"#;
+    let doc = DomDocument::parse(autos, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap()
+    };
+    let s1 = box_of("#s1");
+    let s2 = box_of("#s2");
+    let s3 = box_of("#s3");
+    assert!((s1.x - 0.0).abs() < 0.01 && (s2.x - 65.0).abs() < 0.01 && (s2.width - 125.0).abs() < 0.01, "auto span row: {:?}", (s1.x, s2.x, s2.width));
+    assert!((s3.x - 0.0).abs() < 0.01 && (s3.y - 15.0).abs() < 0.01 && (s3.width - 125.0).abs() < 0.01, "auto span wrap: {:?}", (s3.x, s3.y, s3.width));
 }
 
 #[test]

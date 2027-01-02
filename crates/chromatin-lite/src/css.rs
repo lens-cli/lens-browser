@@ -40,6 +40,13 @@ pub struct ComputedStyle {
     pub gap_column: f64,
     pub order: i32,
     pub grid_template_columns: Vec<GridTrack>,
+    pub grid_template_rows: Vec<GridTrack>,
+    pub grid_column_start: Option<i32>,
+    pub grid_column_end: Option<i32>,
+    pub grid_column_span: usize,
+    pub grid_row_start: Option<i32>,
+    pub grid_row_end: Option<i32>,
+    pub grid_row_span: usize,
     pub justify_items: String,
     pub justify_self: Option<String>,
     pub margin_left_auto: bool,
@@ -304,6 +311,13 @@ impl StyleSheet {
             gap_column: 0.0,
             order: 0,
             grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_column_start: None,
+            grid_column_end: None,
+            grid_column_span: 1,
+            grid_row_start: None,
+            grid_row_end: None,
+            grid_row_span: 1,
             justify_items: "stretch".to_string(),
             justify_self: None,
             margin_left_auto: false,
@@ -637,10 +651,57 @@ impl StyleSheet {
                         _ => style.unsupported = Some(format!("unsupported place-self: {lower}")),
                     }
                 }
-                "grid-template-rows" | "grid-template-areas" | "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" | "grid-column" | "grid-row" | "grid-area" => {
-                    if !(matches!(name.as_str(), "grid-template-rows" | "grid-template-areas") && lower == "none")
-                        && !(name == "grid-auto-flow" && lower == "row")
-                    {
+                "grid-template-rows" => {
+                    if lower == "none" {
+                        style.grid_template_rows.clear();
+                    } else if let Some(tracks) = parse_grid_tracks(&lower, font_size, root_font_size) {
+                        style.grid_template_rows = tracks;
+                    } else {
+                        style.unsupported = Some(format!("unsupported grid-template-rows: {lower}"));
+                    }
+                }
+                "grid-column" => {
+                    if !apply_grid_placement(&lower, true, &mut style) {
+                        style.unsupported = Some(format!("unsupported grid-column: {lower}"));
+                    }
+                }
+                "grid-row" => {
+                    if !apply_grid_placement(&lower, false, &mut style) {
+                        style.unsupported = Some(format!("unsupported grid-row: {lower}"));
+                    }
+                }
+                "grid-column-start" => match parse_grid_line_spec(&lower) {
+                    Some(GridLineSpec::Auto) => style.grid_column_start = None,
+                    Some(GridLineSpec::Line(line)) => style.grid_column_start = Some(line),
+                    Some(GridLineSpec::Span(span)) => {
+                        style.grid_column_start = None;
+                        style.grid_column_span = span;
+                    }
+                    None => style.unsupported = Some(format!("unsupported grid-column-start: {lower}")),
+                },
+                "grid-column-end" => match parse_grid_line_spec(&lower) {
+                    Some(GridLineSpec::Auto) => style.grid_column_end = None,
+                    Some(GridLineSpec::Line(line)) => style.grid_column_end = Some(line),
+                    Some(GridLineSpec::Span(span)) => style.grid_column_span = span,
+                    None => style.unsupported = Some(format!("unsupported grid-column-end: {lower}")),
+                },
+                "grid-row-start" => match parse_grid_line_spec(&lower) {
+                    Some(GridLineSpec::Auto) => style.grid_row_start = None,
+                    Some(GridLineSpec::Line(line)) => style.grid_row_start = Some(line),
+                    Some(GridLineSpec::Span(span)) => {
+                        style.grid_row_start = None;
+                        style.grid_row_span = span;
+                    }
+                    None => style.unsupported = Some(format!("unsupported grid-row-start: {lower}")),
+                },
+                "grid-row-end" => match parse_grid_line_spec(&lower) {
+                    Some(GridLineSpec::Auto) => style.grid_row_end = None,
+                    Some(GridLineSpec::Line(line)) => style.grid_row_end = Some(line),
+                    Some(GridLineSpec::Span(span)) => style.grid_row_span = span,
+                    None => style.unsupported = Some(format!("unsupported grid-row-end: {lower}")),
+                },
+                "grid-template-areas" | "grid-auto-flow" | "grid-auto-rows" | "grid-auto-columns" | "grid-area" => {
+                    if !(name == "grid-template-areas" && lower == "none") && !(name == "grid-auto-flow" && lower == "row") {
                         style.unsupported = Some(format!("unsupported CSS property: {name}: {lower}"));
                     }
                 }
@@ -782,6 +843,54 @@ fn parse_grid_track(token: &str, font_size: f64, root_font_size: f64) -> Option<
         return Some(GridTrack::Percent(percent.max(0.0)));
     }
     parse_length(&token, font_size, root_font_size).map(GridTrack::Px)
+}
+
+enum GridLineSpec {
+    Auto,
+    Line(i32),
+    Span(usize),
+}
+
+fn parse_grid_line_spec(token: &str) -> Option<GridLineSpec> {
+    let tokens: Vec<&str> = token.split_whitespace().collect();
+    match tokens.as_slice() {
+        ["auto"] => Some(GridLineSpec::Auto),
+        ["span", number] => number.parse::<usize>().ok().filter(|value| *value >= 1 && *value <= 64).map(GridLineSpec::Span),
+        [number] => number.parse::<i32>().ok().filter(|value| *value > 0).map(GridLineSpec::Line),
+        _ => None,
+    }
+}
+
+fn apply_grid_placement(value: &str, column: bool, style: &mut ComputedStyle) -> bool {
+    let parts: Vec<&str> = value.split('/').map(str::trim).collect();
+    let (start, end, span) = match parts.as_slice() {
+        [single] => match parse_grid_line_spec(single) {
+            Some(GridLineSpec::Auto) => (None, None, 1),
+            Some(GridLineSpec::Line(line)) => (Some(line), None, 1),
+            Some(GridLineSpec::Span(span)) => (None, None, span),
+            None => return false,
+        },
+        [first, second] => match (parse_grid_line_spec(first), parse_grid_line_spec(second)) {
+            (Some(GridLineSpec::Line(start)), Some(GridLineSpec::Line(end))) if end > start => {
+                (Some(start), Some(end), (end - start) as usize)
+            }
+            (Some(GridLineSpec::Line(start)), Some(GridLineSpec::Span(span))) => (Some(start), None, span),
+            (Some(GridLineSpec::Auto), Some(GridLineSpec::Span(span))) => (None, None, span),
+            (Some(GridLineSpec::Line(start)), Some(GridLineSpec::Auto)) => (Some(start), None, 1),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if column {
+        style.grid_column_start = start;
+        style.grid_column_end = end;
+        style.grid_column_span = span;
+    } else {
+        style.grid_row_start = start;
+        style.grid_row_end = end;
+        style.grid_row_span = span;
+    }
+    true
 }
 
 fn parse_grid_tracks(value: &str, font_size: f64, root_font_size: f64) -> Option<Vec<GridTrack>> {
