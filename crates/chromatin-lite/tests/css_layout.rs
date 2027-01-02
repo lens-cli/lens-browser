@@ -387,10 +387,10 @@ fn flex_column_justify_align_and_unsupported_variants() {
     assert!((c1.y - 0.0).abs() < 0.01 && (c2.y - 60.0).abs() < 0.01 && (c3.y - 120.0).abs() < 0.01, "column justify y: {:?}", (c1.y, c2.y, c3.y));
     assert!((c1.x - 75.0).abs() < 0.01 && (c2.x - 50.0).abs() < 0.01 && (c3.x - 75.0).abs() < 0.01, "column align center x: {:?}", (c1.x, c2.x, c3.x));
 
-    let inline_flex = r#"<!doctype html><html><body><div style="display: inline-flex; width: 10px; height: 10px"></div></body></html>"#;
-    let err = compute_layout(&DomDocument::parse(inline_flex, 1), 800.0).unwrap_err();
+    let unsupported_display = r#"<!doctype html><html><body><div style="display: table-cell; width: 10px; height: 10px"></div></body></html>"#;
+    let err = compute_layout(&DomDocument::parse(unsupported_display, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
-    assert!(err.message.contains("inline-flex"), "{}", err.message);
+    assert!(err.message.contains("table-cell"), "{}", err.message);
 
     let column_wrap = r#"<!doctype html><html><body><div style="display: flex; flex-direction: column; flex-wrap: wrap"><div style="height: 10px">x</div></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(column_wrap, 1), 800.0).unwrap_err();
@@ -433,4 +433,48 @@ fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
     let err = compute_layout(&DomDocument::parse(spanning, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("grid-column"), "{}", err.message);
+}
+
+#[test]
+fn inline_flex_and_inline_grid_share_inline_flow_with_intrinsic_width() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #line { width: 400px; }
+        #iflex { display: inline-flex; gap: 4px; padding: 2px; }
+        #iflex > span:first-child { width: 20px; height: 10px; }
+        #iflex > span:last-child { width: 30px; height: 20px; }
+        #igrid { display: inline-grid; grid-template-columns: 40px 20px; gap: 5px; }
+        #igrid > span { height: 10px; }
+        #after { display: inline-block; width: 10px; height: 10px; }
+    </style></head><body>
+        <div id="line">
+            <span id="iflex"><span id="f1"></span><span id="f2"></span></span>
+            <span id="igrid"><span id="g1"></span><span id="g2"></span><span id="g3"></span></span>
+            <span id="after"></span>
+        </div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let iflex = box_of("#iflex");
+    assert!((iflex.width - 58.0).abs() < 0.01 && (iflex.height - 24.0).abs() < 0.01, "inline-flex intrinsic size: {:?}", (iflex.width, iflex.height));
+    assert!((iflex.x - 0.0).abs() < 0.01 && (iflex.y - 0.0).abs() < 0.01, "inline-flex origin: {:?}", (iflex.x, iflex.y));
+    let f1 = box_of("#f1");
+    let f2 = box_of("#f2");
+    assert!((f1.x - 2.0).abs() < 0.01 && (f2.x - 26.0).abs() < 0.01, "inline-flex child x: {:?}", (f1.x, f2.x));
+    assert!((f1.y - 2.0).abs() < 0.01 && (f2.y - 2.0).abs() < 0.01, "inline-flex child y: {:?}", (f1.y, f2.y));
+
+    let igrid = box_of("#igrid");
+    assert!((igrid.width - 65.0).abs() < 0.01 && (igrid.height - 25.0).abs() < 0.01, "inline-grid intrinsic size: {:?}", (igrid.width, igrid.height));
+    assert!((igrid.x - 58.0).abs() < 0.01, "inline-grid x after inline-flex: {}", igrid.x);
+    let g1 = box_of("#g1");
+    let g2 = box_of("#g2");
+    let g3 = box_of("#g3");
+    assert!((g1.width - 40.0).abs() < 0.01 && (g2.width - 20.0).abs() < 0.01, "inline-grid track stretch widths: {:?}", (g1.width, g2.width));
+    assert!((g2.x - 103.0).abs() < 0.01 && (g3.y - 15.0).abs() < 0.01, "inline-grid placement: {:?}", (g2.x, g3.y));
+    let after = box_of("#after");
+    assert!((after.x - 123.0).abs() < 0.01 && (after.y - 0.0).abs() < 0.01, "inline flow continuation after inline-grid: {:?}", (after.x, after.y));
 }

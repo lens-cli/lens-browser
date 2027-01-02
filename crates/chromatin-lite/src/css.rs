@@ -330,7 +330,7 @@ impl StyleSheet {
             let lower = value.to_ascii_lowercase();
             match name.as_str() {
                 "display" => {
-                    if matches!(lower.as_str(), "inline-flex" | "inline-grid" | "table" | "table-cell") {
+                    if matches!(lower.as_str(), "table" | "table-cell") {
                         style.unsupported = Some(format!("unsupported display value: {lower}"));
                     }
                     style.display = lower;
@@ -995,7 +995,10 @@ fn selector_specificity(selector: &str) -> (u32, u32, u32) {
                     break;
                 }
             } else if rest.starts_with(':') {
-                let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_' && ch != '(' && ch != ')').unwrap_or(rest.len());
+                let end = rest[1..]
+                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '(' || ch == ')'))
+                    .map(|index| index + 1)
+                    .unwrap_or(rest.len());
                 classes += 1;
                 rest = &rest[end..];
             } else if rest.starts_with('*') {
@@ -1068,7 +1071,10 @@ fn match_compound(doc: &DomDocument, node: usize, compound: &str) -> bool {
             saw_token = true;
             rest = &rest[end + 1..];
         } else if rest.starts_with(':') {
-            let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_' && ch != '(' && ch != ')').unwrap_or(rest.len());
+            let end = rest[1..]
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '(' || ch == ')'))
+                .map(|index| index + 1)
+                .unwrap_or(rest.len());
             let pseudo = &rest[1..end];
             let matched = match pseudo {
                 "first-child" => doc

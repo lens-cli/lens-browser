@@ -507,7 +507,7 @@ document.getElementById('name').addEventListener('input', function (event) {
 </script>
 </body></html>"#
         } else if path.starts_with("/unsupported") {
-            r#"<!doctype html><html><head><style>#flex { display: inline-flex; }</style></head><body><button id="flex">Flex</button><p>UNSUPPORTED_PAGE_TEXT</p></body></html>"#
+            r#"<!doctype html><html><head><style>#flex { display: table-cell; }</style></head><body><button id="flex">Flex</button><p>UNSUPPORTED_PAGE_TEXT</p></body></html>"#
         } else if path.starts_with("/media") {
             r#"<!doctype html><html><head><title>Media</title></head><body><canvas id="c" width="32" height="32"></canvas><video id="v"></video><p>MEDIA_PAGE_TEXT</p></body></html>"#
         } else {

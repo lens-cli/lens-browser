@@ -21,7 +21,7 @@ Generated: 2027-01-02. Branch `latch/m0` → `dev`.
 | M0 | complete | contract/router/store/harness/baseline; M0 JS oracle retired |
 | M1 | complete | S018–S020, S032 isolation boundary; G1 pass |
 | M2 | complete | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies; Chromium sandbox enabled (`--no-sandbox` removed) |
-| M3 | complete | S021 V8 JS/SPA + same-origin static ES module graphs (relative imports/exports, live bindings, singletons, 64-module cap, cross-origin redirect lock), S022 layout/interaction with widened CSS subset (absolute/fixed positioning, flexbox row/column layout, and basic grid), S023 rendering (ADR 0001/0002, PNG/PDF redaction, per-page visual parity report) |
+| M3 | complete | S021 V8 JS/SPA + same-origin static ES module graphs (relative imports/exports, live bindings, singletons, 64-module cap, cross-origin redirect lock), S022 layout/interaction with widened CSS subset (absolute/fixed positioning, flexbox row/column and inline-flex, basic grid and inline-grid, CSS pseudo-class parsing fix), S023 rendering (ADR 0001/0002, PNG/PDF redaction, per-page visual parity report) |
 | M4 | complete | S024 MCP + HTTP/skills (Chromatin tool names and `chromatin://skills/chromatin` URI), S025 adapters, S026 flows/batch, S027 dashboard, S035 WebMCP/plugins |
 | M5 | complete | S028 threat model + adversarial suite independently reviewed and closed; S029 docs complete; S030 proof pack + gate report complete; S031 WebGL/media fixtures, visual parity report, and module-loader/native adversarial coverage complete; technical rename to Chromatin complete |
 
@@ -37,7 +37,7 @@ All implemented boundaries have passing tests mapped in `docs/threat-model.md` a
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. Remaining scoped exceptions with owners and completion criteria: lite CSS subset beyond the supported corpus (inline-flex/inline-grid, column flex-wrap, explicit grid rows/areas/spans, sticky/transform/float/table route to Chromium), lite typography fidelity (bitmap/Helvetica; add shaping/raster when fidelity requirements expand), and Chromium-only `page.record` animated-GIF output (lite does not implement recording). S028 independent review, S030 final proof pack, S031 engine-depth evidence, module import graphs, and the Chromatin technical rename are closed.
+See `docs/proof-pack.md` "Explicit exceptions" table. Remaining scoped exceptions with owners and completion criteria: lite CSS subset beyond the supported corpus (column flex-wrap, explicit grid rows/areas/spans, sticky/transform/float/table route to Chromium), lite typography fidelity (bitmap/Helvetica; add shaping/raster when fidelity requirements expand), and Chromium-only `page.record` animated-GIF output (lite does not implement recording). S028 independent review, S030 final proof pack, S031 engine-depth evidence, module import graphs, and the Chromatin technical rename are closed.
 
 ## Sign-off
 

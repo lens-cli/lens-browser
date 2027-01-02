@@ -294,10 +294,10 @@ impl<'a> Placer<'a> {
         parent_x: f64,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
-        if style.display == "flex" {
+        if style.display == "flex" || style.display == "inline-flex" {
             return self.layout_flex_container(node, style, available_width, cursor, line, parent_x, viewport_width);
         }
-        if style.display == "grid" {
+        if style.display == "grid" || style.display == "inline-grid" {
             return self.layout_grid_container(node, style, available_width, cursor, line, parent_x, viewport_width);
         }
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
@@ -500,6 +500,7 @@ impl<'a> Placer<'a> {
         parent_x: f64,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
+        let inline = style.display == "inline-flex";
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let item_start = self.items.len();
         let relative_dx = if style.position == "relative" {
@@ -516,7 +517,7 @@ impl<'a> Placer<'a> {
         let extras_w = style.padding_left + style.padding_right + 2.0 * border;
         let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
         let border_box = style.box_sizing == "border-box";
-        if line.1 > 0.0 {
+        if !inline && line.1 > 0.0 {
             cursor.1 += line.1.max(style.font_size * 1.2);
             cursor.0 = parent_x;
             *line = (0.0, 0.0);
@@ -524,17 +525,23 @@ impl<'a> Placer<'a> {
         let mut margin_left = style.margin_left;
         let margin_right = style.margin_right;
         let explicit_width = style.width.or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+        let auto_width = if inline {
+            let available_content = (available_width - margin_left - margin_right - extras_w).max(0.0);
+            self.flex_intrinsic_container_width(node, &style, available_width).min(available_content)
+        } else {
+            (available_width - margin_left - margin_right - extras_w).max(0.0)
+        };
         let mut content_width = match explicit_width {
             Some(width) if border_box => (width - extras_w).max(0.0),
             Some(width) => width.max(0.0),
-            None => (available_width - margin_left - margin_right - extras_w).max(0.0),
+            None => auto_width,
         };
         if let Some(limit) = style.max_width.or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0)) {
             let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
             content_width = content_width.min(max_content);
         }
         let outer_width = content_width + extras_w;
-        if style.margin_left_auto || style.margin_right_auto {
+        if !inline && (style.margin_left_auto || style.margin_right_auto) {
             let remaining = (available_width - outer_width - margin_left - margin_right).max(0.0);
             match (style.margin_left_auto, style.margin_right_auto) {
                 (true, true) => margin_left = remaining / 2.0,
@@ -542,7 +549,7 @@ impl<'a> Placer<'a> {
                 (false, _) => {}
             }
         }
-        let x = parent_x + margin_left;
+        let x = if inline { cursor.0 + margin_left } else { parent_x + margin_left };
         let y = cursor.1 + style.margin_top;
         let inner_x = x + border + style.padding_left;
         let inner_y = y + border + style.padding_top;
@@ -576,11 +583,80 @@ impl<'a> Placer<'a> {
                 break;
             }
         }
-        cursor.0 = parent_x;
-        cursor.1 = y + height + style.margin_bottom;
-        *line = (0.0, 0.0);
+        if inline {
+            if cursor.0 > parent_x && cursor.0 + outer_width > parent_x + available_width {
+                cursor.1 += line.1.max(style.font_size * 1.2);
+                cursor.0 = parent_x;
+                *line = (0.0, 0.0);
+            }
+            let inline_x = cursor.0 + margin_left;
+            let inline_y = cursor.1 + style.margin_top;
+            let dx = inline_x - x;
+            let dy = inline_y - y;
+            if dx != 0.0 || dy != 0.0 {
+                for item in &mut self.items[item_start..] {
+                    item.x += dx;
+                    item.y += dy;
+                }
+                let moved: Vec<usize> = self.items[item_start..].iter().map(|item| item.node).collect();
+                for moved_node in moved {
+                    if let Some(entry) = self.boxes.get_mut(&moved_node) {
+                        entry.0 += dx;
+                        entry.1 += dy;
+                    }
+                }
+            }
+            cursor.0 = inline_x + outer_width + margin_right;
+            line.1 = line.1.max(height + style.margin_top + style.margin_bottom);
+            line.0 = line.0.max(cursor.0 - parent_x);
+        } else {
+            cursor.0 = parent_x;
+            cursor.1 = y + height + style.margin_bottom;
+            *line = (0.0, 0.0);
+        }
         self.apply_relative_offset(item_start, relative_dx, relative_dy);
         Ok(outer_width)
+    }
+
+    fn flex_intrinsic_container_width(&self, node: usize, style: &ComputedStyle, available_width: f64) -> f64 {
+        let (items, _) = self.collect_flex_items(node, style);
+        if items.is_empty() {
+            return 0.0;
+        }
+        if style.flex_direction.starts_with("row") {
+            let mut total = 0.0;
+            let mut count = 0usize;
+            for item in &items {
+                let (extras_w, _) = Self::flex_item_extras(item);
+                let content = if let Some(basis) = self.flex_item_basis_width(item, available_width) {
+                    basis
+                } else if let Some(explicit) = self.flex_item_content_width(item, available_width) {
+                    explicit
+                } else {
+                    self.flex_intrinsic_content_width(item)
+                };
+                let (m_left, m_right, _, _) = Self::flex_item_margins(item);
+                total += content + extras_w + m_left + m_right;
+                count += 1;
+            }
+            if count > 1 {
+                total += style.gap_column * (count - 1) as f64;
+            }
+            total
+        } else {
+            let mut max_width = 0.0f64;
+            for item in &items {
+                let (extras_w, _) = Self::flex_item_extras(item);
+                let content = if let Some(explicit) = self.flex_item_content_width(item, available_width) {
+                    explicit
+                } else {
+                    self.flex_intrinsic_content_width(item)
+                };
+                let (m_left, m_right, _, _) = Self::flex_item_margins(item);
+                max_width = max_width.max(content + extras_w + m_left + m_right);
+            }
+            max_width
+        }
     }
 
     fn collect_flex_items(&self, node: usize, container_style: &ComputedStyle) -> (Vec<FlexItem>, Vec<usize>) {
@@ -1098,6 +1174,7 @@ impl<'a> Placer<'a> {
         parent_x: f64,
         viewport_width: f64,
     ) -> Result<f64, LayoutFailure> {
+        let inline = style.display == "inline-grid";
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let item_start = self.items.len();
         let relative_dx = if style.position == "relative" {
@@ -1114,7 +1191,7 @@ impl<'a> Placer<'a> {
         let extras_w = style.padding_left + style.padding_right + 2.0 * border;
         let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
         let border_box = style.box_sizing == "border-box";
-        if line.1 > 0.0 {
+        if !inline && line.1 > 0.0 {
             cursor.1 += line.1.max(style.font_size * 1.2);
             cursor.0 = parent_x;
             *line = (0.0, 0.0);
@@ -1122,17 +1199,23 @@ impl<'a> Placer<'a> {
         let mut margin_left = style.margin_left;
         let margin_right = style.margin_right;
         let explicit_width = style.width.or_else(|| style.width_percent.map(|percent| available_width * percent / 100.0));
+        let auto_width = if inline {
+            let available_content = (available_width - margin_left - margin_right - extras_w).max(0.0);
+            self.grid_intrinsic_container_width(node, &style, available_width).min(available_content)
+        } else {
+            (available_width - margin_left - margin_right - extras_w).max(0.0)
+        };
         let mut content_width = match explicit_width {
             Some(width) if border_box => (width - extras_w).max(0.0),
             Some(width) => width.max(0.0),
-            None => (available_width - margin_left - margin_right - extras_w).max(0.0),
+            None => auto_width,
         };
         if let Some(limit) = style.max_width.or_else(|| style.max_width_percent.map(|percent| available_width * percent / 100.0)) {
             let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
             content_width = content_width.min(max_content);
         }
         let outer_width = content_width + extras_w;
-        if style.margin_left_auto || style.margin_right_auto {
+        if !inline && (style.margin_left_auto || style.margin_right_auto) {
             let remaining = (available_width - outer_width - margin_left - margin_right).max(0.0);
             match (style.margin_left_auto, style.margin_right_auto) {
                 (true, true) => margin_left = remaining / 2.0,
@@ -1140,7 +1223,7 @@ impl<'a> Placer<'a> {
                 (false, _) => {}
             }
         }
-        let x = parent_x + margin_left;
+        let x = if inline { cursor.0 + margin_left } else { parent_x + margin_left };
         let y = cursor.1 + style.margin_top;
         let inner_x = x + border + style.padding_left;
         let inner_y = y + border + style.padding_top;
@@ -1174,11 +1257,73 @@ impl<'a> Placer<'a> {
                 break;
             }
         }
-        cursor.0 = parent_x;
-        cursor.1 = y + height + style.margin_bottom;
-        *line = (0.0, 0.0);
+        if inline {
+            if cursor.0 > parent_x && cursor.0 + outer_width > parent_x + available_width {
+                cursor.1 += line.1.max(style.font_size * 1.2);
+                cursor.0 = parent_x;
+                *line = (0.0, 0.0);
+            }
+            let inline_x = cursor.0 + margin_left;
+            let inline_y = cursor.1 + style.margin_top;
+            let dx = inline_x - x;
+            let dy = inline_y - y;
+            if dx != 0.0 || dy != 0.0 {
+                for item in &mut self.items[item_start..] {
+                    item.x += dx;
+                    item.y += dy;
+                }
+                let moved: Vec<usize> = self.items[item_start..].iter().map(|item| item.node).collect();
+                for moved_node in moved {
+                    if let Some(entry) = self.boxes.get_mut(&moved_node) {
+                        entry.0 += dx;
+                        entry.1 += dy;
+                    }
+                }
+            }
+            cursor.0 = inline_x + outer_width + margin_right;
+            line.1 = line.1.max(height + style.margin_top + style.margin_bottom);
+            line.0 = line.0.max(cursor.0 - parent_x);
+        } else {
+            cursor.0 = parent_x;
+            cursor.1 = y + height + style.margin_bottom;
+            *line = (0.0, 0.0);
+        }
         self.apply_relative_offset(item_start, relative_dx, relative_dy);
         Ok(outer_width)
+    }
+
+    fn grid_intrinsic_container_width(&self, node: usize, style: &ComputedStyle, available_width: f64) -> f64 {
+        let (items, _) = self.collect_flex_items(node, style);
+        if items.is_empty() {
+            return 0.0;
+        }
+        let tracks: Vec<GridTrack> = if style.grid_template_columns.is_empty() {
+            vec![GridTrack::Auto]
+        } else {
+            style.grid_template_columns.clone()
+        };
+        let columns = tracks.len().max(1);
+        let mut widths = vec![0.0f64; columns];
+        for (index, item) in items.iter().enumerate() {
+            let col = index % columns;
+            let (extras_w, _) = Self::flex_item_extras(item);
+            let (m_left, m_right, _, _) = Self::flex_item_margins(item);
+            let content = if let Some(explicit) = self.flex_item_content_width(item, available_width) {
+                explicit
+            } else {
+                self.flex_intrinsic_content_width(item)
+            };
+            widths[col] = widths[col].max(content + extras_w + m_left + m_right);
+        }
+        for (index, track) in tracks.iter().enumerate() {
+            match track {
+                GridTrack::Px(value) => widths[index] = value.max(0.0),
+                GridTrack::Percent(percent) => widths[index] = (available_width * percent / 100.0).max(0.0),
+                GridTrack::Fr(_) | GridTrack::Auto => {}
+            }
+        }
+        let gaps = if columns > 1 { style.gap_column * (columns - 1) as f64 } else { 0.0 };
+        widths.iter().sum::<f64>() + gaps
     }
 
     fn layout_grid_children(
