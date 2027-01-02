@@ -788,6 +788,27 @@ fn origin_of(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
+fn url_to_json(url: &Url) -> Value {
+    let host = match (url.host_str(), url.port()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (Some(host), None) => host.to_string(),
+        _ => String::new(),
+    };
+    json!({
+        "href": url.as_str(),
+        "origin": origin_of(url),
+        "protocol": format!("{}:", url.scheme()),
+        "host": host,
+        "hostname": url.host_str().unwrap_or(""),
+        "port": url.port().map(|port| port.to_string()).unwrap_or_default(),
+        "pathname": url.path(),
+        "search": url.query().map(|query| format!("?{query}")).unwrap_or_default(),
+        "hash": url.fragment().map(|fragment| format!("#{fragment}")).unwrap_or_default(),
+        "username": url.username(),
+        "password": url.password().unwrap_or(""),
+    })
+}
+
 fn is_simple_header(name: &str, value: &str) -> bool {
     match name {
         "accept" | "accept-language" | "content-language" | "range" => true,
@@ -821,22 +842,36 @@ fn dispatch_native_inner(state: &Rc<RefCell<PageState>>, op: &str, payload: &Val
             let state = state.borrow();
             let url = Url::parse(&state.url).ok();
             match url {
-                Some(url) => Ok(json!({
-                    "href": state.url,
-                    "origin": origin_of(&url),
-                    "protocol": format!("{}:", url.scheme()),
-                    "host": url.host_str().map(|host| match url.port() {
-                        Some(port) => format!("{host}:{port}"),
-                        None => host.to_string(),
-                    }).unwrap_or_default(),
-                    "hostname": url.host_str().unwrap_or(""),
-                    "port": url.port().map(|port| port.to_string()).unwrap_or_default(),
-                    "pathname": url.path(),
-                    "search": url.query().map(|query| format!("?{query}")).unwrap_or_default(),
-                    "hash": url.fragment().map(|fragment| format!("#{fragment}")).unwrap_or_default(),
-                })),
-                None => Ok(json!({ "href": state.url, "origin": "null", "protocol": "", "host": "", "hostname": "", "port": "", "pathname": "", "search": "", "hash": "" })),
+                Some(url) => Ok(url_to_json(&url)),
+                None => Ok(json!({ "href": state.url, "origin": "null", "protocol": "", "host": "", "hostname": "", "port": "", "pathname": "", "search": "", "hash": "", "username": "", "password": "" })),
             }
+        }
+        "urlResolve" => {
+            let input = arg_str(payload, "input").unwrap_or("");
+            let base = arg_str(payload, "base").unwrap_or("");
+            let parsed = if base.is_empty() {
+                Url::parse(input)
+            } else {
+                Url::parse(base).and_then(|base| base.join(input))
+            };
+            match parsed {
+                Ok(url) => Ok(url_to_json(&url)),
+                Err(_) => Err(err("invalid_url", format!("Invalid URL: {input}"))),
+            }
+        }
+        "historyPush" => {
+            let raw = arg_str(payload, "url").unwrap_or("");
+            let mut state = state.borrow_mut();
+            let base = Url::parse(&state.url).map_err(|_| err("history_error", "Current page URL is invalid"))?;
+            let target = Url::parse(raw).or_else(|_| base.join(raw)).map_err(|_| err("history_error", format!("Invalid history URL: {raw}")))?;
+            if target.origin() != base.origin() {
+                return Err(err("security_error", "history URL must be same-origin"));
+            }
+            if target.scheme() != "http" && target.scheme() != "https" {
+                return Err(err("history_error", "history URL must use http or https"));
+            }
+            state.url = target.to_string();
+            Ok(url_to_json(&target))
         }
         "cookieGet" => {
             let state = state.borrow();
@@ -1479,6 +1514,155 @@ function setInterval(fn, delay) {
 function clearTimeout(id) { __timers = __timers.filter(function (timer) { return timer.id !== id; }); }
 function clearInterval(id) { clearTimeout(id); }
 function queueMicrotask(fn) { Promise.resolve().then(fn); }
+function requestAnimationFrame(callback) {
+  if (typeof callback !== 'function') throw new TypeError('Callback must be a function');
+  return setTimeout(function () { callback(__lensNow()); }, 16);
+}
+function cancelAnimationFrame(id) { clearTimeout(id); }
+var __perfOrigin = __lensNow();
+var performance = {
+  now: function () { return __lensNow(); },
+  get timeOrigin() { return __perfOrigin; }
+};
+function Event(type, init) {
+  this.type = String(type);
+  this.bubbles = Boolean(init && init.bubbles);
+  this.cancelable = Boolean(init && init.cancelable);
+  this.composed = Boolean(init && init.composed);
+  this.defaultPrevented = false;
+  this.propagationStopped = false;
+  this.immediatePropagationStopped = false;
+  this.target = null;
+  this.currentTarget = null;
+  this.isTrusted = false;
+  this.timeStamp = __lensNow();
+}
+Event.prototype.preventDefault = function () { if (this.cancelable) this.defaultPrevented = true; };
+Event.prototype.stopPropagation = function () { this.propagationStopped = true; };
+Event.prototype.stopImmediatePropagation = function () { this.propagationStopped = true; this.immediatePropagationStopped = true; };
+Event.prototype.composedPath = function () { return this.target ? [this.target] : []; };
+function CustomEvent(type, init) {
+  Event.call(this, type, init);
+  this.detail = init && ('detail' in init) ? init.detail : null;
+}
+CustomEvent.prototype = Object.create(Event.prototype);
+CustomEvent.prototype.constructor = CustomEvent;
+function __urlEncode(value) {
+  return encodeURIComponent(String(value)).replace(/%20/g, '+').replace(/[!'()*]/g, function (ch) {
+    return '%' + ch.charCodeAt(0).toString(16).toUpperCase();
+  });
+}
+function __urlDecode(value) {
+  try { return decodeURIComponent(String(value).replace(/\+/g, ' ')); } catch (error) { return String(value); }
+}
+function URLSearchParams(init) {
+  this._pairs = [];
+  if (init === undefined || init === null) return;
+  if (typeof init === 'string') {
+    var text = init.charAt(0) === '?' ? init.slice(1) : init;
+    if (!text) return;
+    var parts = text.split('&');
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (!part) continue;
+      var index = part.indexOf('=');
+      var key = index >= 0 ? part.slice(0, index) : part;
+      var value = index >= 0 ? part.slice(index + 1) : '';
+      this._pairs.push([__urlDecode(key), __urlDecode(value)]);
+    }
+    return;
+  }
+  if (init instanceof URLSearchParams) {
+    for (var j = 0; j < init._pairs.length; j++) this._pairs.push([init._pairs[j][0], init._pairs[j][1]]);
+    return;
+  }
+  if (typeof init === 'object') {
+    if (typeof init.length === 'number' && typeof init !== 'function') {
+      for (var k = 0; k < init.length; k++) {
+        if (init[k] && init[k].length >= 2) this._pairs.push([String(init[k][0]), String(init[k][1])]);
+      }
+    } else {
+      var keys = Object.keys(init);
+      for (var m = 0; m < keys.length; m++) this._pairs.push([keys[m], String(init[keys[m]])]);
+    }
+  }
+}
+URLSearchParams.prototype.append = function (name, value) { this._pairs.push([String(name), String(value)]); };
+URLSearchParams.prototype.delete = function (name) { var target = String(name); this._pairs = this._pairs.filter(function (pair) { return pair[0] !== target; }); };
+URLSearchParams.prototype.get = function (name) { var target = String(name); for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === target) return this._pairs[i][1]; return null; };
+URLSearchParams.prototype.getAll = function (name) { var target = String(name); var out = []; for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === target) out.push(this._pairs[i][1]); return out; };
+URLSearchParams.prototype.has = function (name) { return this.get(name) !== null; };
+URLSearchParams.prototype.set = function (name, value) {
+  var target = String(name);
+  var replaced = false;
+  var next = [];
+  for (var i = 0; i < this._pairs.length; i++) {
+    if (this._pairs[i][0] === target) {
+      if (!replaced) { next.push([target, String(value)]); replaced = true; }
+    } else {
+      next.push(this._pairs[i]);
+    }
+  }
+  if (!replaced) next.push([target, String(value)]);
+  this._pairs = next;
+};
+URLSearchParams.prototype.sort = function () {
+  this._pairs.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+};
+URLSearchParams.prototype.toString = function () {
+  var parts = [];
+  for (var i = 0; i < this._pairs.length; i++) parts.push(__urlEncode(this._pairs[i][0]) + '=' + __urlEncode(this._pairs[i][1]));
+  return parts.join('&');
+};
+URLSearchParams.prototype.entries = function () {
+  var pairs = this._pairs.slice();
+  var index = 0;
+  var iterator = { next: function () { return index < pairs.length ? { value: [pairs[index][0], pairs[index][1]], done: false } : { value: undefined, done: true }; } };
+  iterator[Symbol.iterator] = function () { return this; };
+  return iterator;
+};
+URLSearchParams.prototype.keys = function () {
+  var iterator = this.entries();
+  var original = iterator.next;
+  iterator.next = function () { var item = original.call(this); if (!item.done) item.value = item.value[0]; return item; };
+  return iterator;
+};
+URLSearchParams.prototype.values = function () {
+  var iterator = this.entries();
+  var original = iterator.next;
+  iterator.next = function () { var item = original.call(this); if (!item.done) item.value = item.value[1]; return item; };
+  return iterator;
+};
+URLSearchParams.prototype.forEach = function (callback, thisArg) {
+  for (var i = 0; i < this._pairs.length; i++) callback.call(thisArg, this._pairs[i][1], this._pairs[i][0], this);
+};
+URLSearchParams.prototype[Symbol.iterator] = URLSearchParams.prototype.entries;
+Object.defineProperty(URLSearchParams.prototype, 'size', { get: function () { return this._pairs.length; } });
+function URL(input, base) {
+  var data;
+  try {
+    data = __bridge('urlResolve', { input: String(input), base: base === undefined ? '' : String(base) });
+  } catch (error) {
+    throw new TypeError('Invalid URL: ' + String(input));
+  }
+  this._set(data);
+}
+URL.prototype._set = function (data) {
+  this.href = data.href;
+  this.origin = data.origin;
+  this.protocol = data.protocol;
+  this.username = data.username || '';
+  this.password = data.password || '';
+  this.host = data.host;
+  this.hostname = data.hostname;
+  this.port = data.port;
+  this.pathname = data.pathname;
+  this.search = data.search;
+  this.hash = data.hash;
+  this.searchParams = new URLSearchParams(data.search ? data.search.slice(1) : '');
+};
+URL.prototype.toString = function () { return this.href; };
+URL.prototype.toJSON = function () { return this.href; };
 function __lensNextTimerDue() {
   if (!__timers.length) return -1;
   var min = Infinity;
@@ -1685,12 +1869,9 @@ function __removeListener(key, type, fn) {
   __listeners.set(k, list.filter(function (item) { return item.fn !== fn; }));
 }
 function __makeEvent(type) {
-  return {
-    type: type, target: null, currentTarget: null, defaultPrevented: false, propagationStopped: false,
-    preventDefault: function () { this.defaultPrevented = true; },
-    stopPropagation: function () { this.propagationStopped = true; },
-    stopImmediatePropagation: function () { this.propagationStopped = true; }
-  };
+  var event = new Event(type, { cancelable: true });
+  event.defaultPrevented = false;
+  return event;
 }
 function __invokeListeners(key, event) {
   var k = __listenerKey(key, event.type);
@@ -1812,6 +1993,28 @@ var location = {
   get hash() { return __loc.hash; },
   toString: function () { return __loc.href; }
 };
+var history = {
+  length: 1,
+  state: null,
+  pushState: function (state, title, url) {
+    if (url !== undefined && url !== null) {
+      __bridge('historyPush', { url: String(url) });
+      __loc = __bridge('location', {});
+    }
+    this.state = state === undefined ? null : state;
+    this.length += 1;
+  },
+  replaceState: function (state, title, url) {
+    if (url !== undefined && url !== null) {
+      __bridge('historyPush', { url: String(url) });
+      __loc = __bridge('location', {});
+    }
+    this.state = state === undefined ? null : state;
+  },
+  back: function () {},
+  forward: function () {},
+  go: function () {}
+};
 var navigator = { userAgent: 'ChromatinLite/0.1', language: 'en-US', languages: ['en-US'], onLine: true, cookieEnabled: true };
 var __epoch = __dom('epoch', {});
 var document = new DocumentWrapper(__epoch);
@@ -1824,6 +2027,14 @@ window.location = location;
 window.navigator = navigator;
 window.console = console;
 window.addEventListener = function (type, fn, options) { if (typeof fn === 'function') __addListener('window', String(type), fn, options); };
+window.requestAnimationFrame = requestAnimationFrame;
+window.cancelAnimationFrame = cancelAnimationFrame;
+window.Event = Event;
+window.CustomEvent = CustomEvent;
+window.URL = URL;
+window.URLSearchParams = URLSearchParams;
+window.performance = performance;
+window.history = history;
 window.removeEventListener = function (type, fn) { __removeListener('window', String(type), fn); };
 window.dispatchEvent = function (event) {
   if (!event || !event.type) return true;

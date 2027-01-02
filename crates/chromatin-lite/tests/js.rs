@@ -809,6 +809,68 @@ fetch('/set').then(function(){ return fetch('/set'); }).then(function () {
     let _ = child.wait();
 }
 
+#[test]
+fn web_api_url_events_raf_and_history_work_in_lite() {
+    let port = serve(|_, _| {
+        (
+            200,
+            vec![("Content-Type".to_string(), "text/html".to_string())],
+            r#"<!doctype html><html><head><title>API</title></head><body>
+<p id="out">WAIT</p><p id="raf">PENDING</p>
+<script>
+var out = [];
+try {
+  var u = new URL('/path?x=1&y=hello+world#part', location.origin);
+  out.push('URL:' + u.pathname + u.search + u.hash + '|' + u.searchParams.get('y') + '|' + u.hostname);
+  var sp = new URLSearchParams('a=1&b=two+words');
+  sp.append('c', '3');
+  sp.set('a', '9');
+  sp.delete('b');
+  out.push('SP:' + sp.toString() + '|' + sp.get('a') + '|' + sp.getAll('a').length + '|' + sp.has('c') + '|' + sp.size);
+  var details = [];
+  var ce = new CustomEvent('lens-ping', { detail: { n: 7 } });
+  document.addEventListener('lens-ping', function (e) {
+    details.push((e instanceof CustomEvent) + ':' + (e instanceof Event) + ':' + e.detail.n + ':' + e.type);
+  });
+  var dispatched = document.dispatchEvent(ce);
+  out.push('EV:' + details.join(',') + ':' + (ce.target === document) + ':' + dispatched);
+  var click = new Event('click', { cancelable: true });
+  document.addEventListener('click', function (e) { e.preventDefault(); });
+  var clickResult = document.dispatchEvent(click);
+  out.push('CANCEL:' + click.defaultPrevented + ':' + clickResult);
+  history.pushState({ k: 1 }, '', '/changed?q=2');
+  out.push('HIST:' + location.pathname + '|' + location.search + '|' + history.state.k + '|' + history.length);
+  try { history.pushState({}, '', 'http://example.com/other'); out.push('XORIGIN:BAD'); } catch (e) { out.push('XORIGIN:OK'); }
+  requestAnimationFrame(function (ts) {
+    document.getElementById('raf').textContent = 'RAF:' + (typeof ts) + ':' + (ts > 0);
+  });
+  out.push('PERF:' + (typeof performance.now() === 'number'));
+} catch (e) {
+  out.push('ERR:' + (e && e.message));
+}
+document.getElementById('out').textContent = out.join(';');
+</script></body></html>"#.to_string(),
+        )
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/api.html") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    assert!(text.contains("URL:/path?x=1&y=hello+world#part|hello world|127.0.0.1"), "URL API failed: {text}");
+    assert!(text.contains("SP:a=9&c=3|9|1|true|2"), "URLSearchParams failed: {text}");
+    assert!(text.contains("EV:true:true:7:lens-ping:true:true"), "CustomEvent failed: {text}");
+    assert!(text.contains("CANCEL:true:false"), "preventDefault/dispatchEvent failed: {text}");
+    assert!(text.contains("HIST:/changed|?q=2|1|2"), "history.pushState failed: {text}");
+    assert!(text.contains("XORIGIN:OK"), "cross-origin history.pushState should reject: {text}");
+    assert!(text.contains("PERF:true"), "performance.now missing: {text}");
+    assert!(text.contains("RAF:number:true"), "requestAnimationFrame did not run: {text}");
+    assert!(!text.contains("ERR:"), "unexpected script error: {text}");
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }
