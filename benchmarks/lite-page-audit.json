@@ -1,0 +1,73 @@
+{
+  "generatedAt": "2027-01-02",
+  "generator": "CHROMATIN_AUDIT_OUT=benchmarks/lite-page-audit.json cargo test -p chromatin --test lite_page_audit -- --ignored --test-threads=1",
+  "note": "Audits lite against Chromium on real pages: lite open/text extraction/layout, Chromium open+innerText, title match, and word-set Jaccard similarity of lite vs Chromium visible text. Layout failures record lite unsupported_capability or errors.",
+  "pages": [
+    {
+      "chromiumOpen": "ok",
+      "chromiumTextLength": 1301,
+      "chromiumTitle": "Example Domain",
+      "liteLayout": "ok",
+      "liteOpen": "ok",
+      "liteTextLength": 156,
+      "liteTitle": "Example Domain",
+      "textJaccard": 0.1818,
+      "url": "https://example.com"
+    },
+    {
+      "chromiumOpen": "ok",
+      "chromiumTextLength": 1263,
+      "chromiumTitle": "Example Domains",
+      "liteLayout": "unsupported",
+      "liteLayoutError": "CDP LP.layout failed: {\"code\":-32000,\"message\":\"unsupported_capability: unsupported element <img> for lite layout/rendering\"}",
+      "liteOpen": "ok",
+      "liteTextLength": 1251,
+      "liteTitle": "Example Domains",
+      "textJaccard": 1.0,
+      "url": "https://www.iana.org/help/example-domains"
+    },
+    {
+      "chromiumOpen": "ok",
+      "chromiumTextLength": 4568,
+      "chromiumTitle": "MDN Web Docs",
+      "liteOpen": "error",
+      "liteOpenError": "CDP Page.navigate failed: {\"code\":-32001,\"message\":\"timeout: worker exceeded 30000 ms cap\"}",
+      "url": "https://developer.mozilla.org/en-US/"
+    },
+    {
+      "chromiumOpen": "ok",
+      "chromiumTextLength": 85,
+      "chromiumTitle": "Hacker News",
+      "liteOpen": "error",
+      "liteOpenError": "CDP Page.navigate failed: {\"code\":-32000,\"message\":\"timeout: https://news.ycombinator.com/: Connection Failed: tls connection init failed: Resource temporarily unavailable (os error 35)\"}",
+      "url": "https://news.ycombinator.com/"
+    },
+    {
+      "chromiumOpen": "ok",
+      "chromiumTextLength": 3777,
+      "chromiumTitle": "Welcome to Python.org",
+      "liteLayout": "unsupported",
+      "liteLayoutError": "CDP LP.layout failed: {\"code\":-32000,\"message\":\"unsupported_capability: unsupported element <img> for lite layout/rendering\"}",
+      "liteOpen": "ok",
+      "liteTextLength": 6087,
+      "liteTitle": "Welcome to Python.org",
+      "textJaccard": 0.6362,
+      "url": "https://www.python.org/"
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": {
+    "chromiumAvailable": true,
+    "chromiumOpenFailed": 0,
+    "chromiumOpenOk": 5,
+    "layoutError": 0,
+    "layoutOk": 1,
+    "layoutUnsupported": 2,
+    "liteOpenFailed": 2,
+    "liteOpenOk": 3,
+    "meanTextJaccard": 0.606,
+    "textCompared": 3,
+    "titleMatches": 3,
+    "urls": 5
+  }
+}

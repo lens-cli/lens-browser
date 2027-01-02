@@ -93,6 +93,16 @@ CHROMATIN_VISUAL_PARITY_OUT=$PWD/benchmarks/visual-parity.json \
 - **Visual parity report tracked per corpus page**: `benchmarks/visual-parity.json` (schemaVersion 2) compares lite PNG screenshots to Chromium headless at 800×600 (deviceScaleFactor 1) with per-page pixel diff ratio and mean absolute channel difference: static 1.65% (3.73), static-form 0.56% (1.08), auth 2.10% (4.91), interaction 4.46% (11.10), js-xhr 5.61% (14.19), spa 5.38% (13.62), render-basic 0.51% (0.95); render-unsupported is Chromium-only. Differences are dominated by the built-in bitmap font versus Chromium antialiased system fonts; the generator is the ignored `visual_parity.rs` test.
 - **Hardening/adversarial**: module loader rejects `file://`, cross-origin (fetch counter stays false), dynamic import and top-level await; worker runaway/OOM/heap/RSS/crash/timeout/admission remain confined (`js.rs`, `isolation.rs`); SSRF private/metadata/redirect/DNS-rebind tests remain green (`http.rs`).
 
+## Real-page lite audit (2027-01-02)
+
+Reproduce: `CHROMATIN_AUDIT_OUT=benchmarks/lite-page-audit.json cargo test -p chromatin --test lite_page_audit -- --ignored --test-threads=1` (optional `CHROMATIN_AUDIT_URLS` overrides the default 5-URL sample).
+
+- Sample: example.com, IANA example-domains, MDN Web Docs home, Hacker News, python.org. Chromium opened 5/5; lite opened 3/5; titles matched 3/3 for opened pages.
+- Lite layout: 1 ok, 2 unsupported, 0 errors. Both unsupported layouts (IANA, python.org) failed on `unsupported element <img> for lite layout/rendering`.
+- Text parity (word-set Jaccard vs Chromium innerText): IANA 1.0, python.org 0.6362, example.com 0.1818 (mean 0.606 over 3 compared pages).
+- Lite open failures: MDN `timeout: worker exceeded 30000 ms cap`; Hacker News `timeout: tls connection init failed: Resource temporarily unavailable (os error 35)`.
+- Follow-ups from data: support image-safe layout (or split layout vs render unsupported) since `<img>` blocks layout on common pages; investigate MDN worker stall and TLS EAGAIN; inspect example.com text-extraction divergence.
+
 ## S028 security matrices
 
 See `docs/threat-model.md` for the matrices, expected deny outcomes, controls, and test mapping. Every named matrix has passing tests, including lite untrusted-JS/module-loader escape attempts (`module_loader_rejects_file_cross_origin_and_dynamic_imports`, `module_loader_enforces_top_level_await_and_graph_limit`), cookie isolation (`cookies_respect_httponly_domain_path_and_credentials_omit`), worker runaway/OOM/isolation (`js.rs`, `isolation.rs`), SSRF (`http.rs`), cross-agent authorization/approvals, external/MCP trust, mailbox origins, ACL/symlink checks, secret redaction, and handoff recovery.
