@@ -59,7 +59,7 @@ budget, scripts run under a watchdog that terminates execution after `--worker-s
 (default 1000 ms), and a timeout or OOM terminates the page worker while sibling pages continue.
 The JS Web API contract is explicitly scoped: DOM wrappers, DOM geometry (`getBoundingClientRect`, offset/client/scroll sizes, `document.elementFromPoint`), selector matching (`matches`, `closest`, element children/siblings), Event/CustomEvent dispatch and
 preventDefault/stopPropagation, timers, requestAnimationFrame, Promise/microtasks, performance.now,
-fetch (with CORS + credentials + preflight semantics), XMLHttpRequest, localStorage/sessionStorage,
+fetch (with CORS + credentials + preflight semantics, FormData multipart bodies, URLSearchParams urlencoded bodies), XMLHttpRequest, localStorage/sessionStorage,
 document.cookie, console, location, same-origin history.pushState/replaceState, URL and
 URLSearchParams, navigator; no Node/process/filesystem APIs, no canvas/WebGL or
 media playback, dynamic import, and top-level await. Static same-origin ES module imports/exports execute with V8 module resolution; cross-origin module scripts/imports are blocked.

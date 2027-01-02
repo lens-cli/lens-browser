@@ -1670,7 +1670,7 @@ URLSearchParams.prototype.toString = function () {
 URLSearchParams.prototype.entries = function () {
   var pairs = this._pairs.slice();
   var index = 0;
-  var iterator = { next: function () { return index < pairs.length ? { value: [pairs[index][0], pairs[index][1]], done: false } : { value: undefined, done: true }; } };
+  var iterator = { next: function () { if (index >= pairs.length) return { value: undefined, done: true }; var current = index++; return { value: [pairs[current][0], pairs[current][1]], done: false }; } };
   iterator[Symbol.iterator] = function () { return this; };
   return iterator;
 };
@@ -2200,6 +2200,105 @@ window.getComputedStyle = function (el) {
   };
 };
 
+function FormData(form) {
+  this._entries = [];
+  if (form && typeof form.querySelectorAll === 'function') {
+    var controls = form.querySelectorAll('input, select, textarea');
+    for (var i = 0; i < controls.length; i++) {
+      var el = controls[i];
+      var name = el.getAttribute('name');
+      if (!name) continue;
+      if (el.disabled || el.hasAttribute('disabled')) continue;
+      var tag = String(el.tagName || '').toLowerCase();
+      if (tag === 'input') {
+        var type = String(el.getAttribute('type') || 'text').toLowerCase();
+        if (type === 'checkbox' || type === 'radio') {
+          if (!el.checked) continue;
+          var checkedValue = el.getAttribute('value');
+          this.append(name, checkedValue === null ? 'on' : checkedValue);
+        } else if (type === 'submit' || type === 'button' || type === 'reset' || type === 'file') {
+          continue;
+        } else {
+          this.append(name, el.value);
+        }
+      } else if (tag === 'select') {
+        var options = el.querySelectorAll('option');
+        if (options.length && el.getAttribute('multiple') !== null) {
+          for (var j = 0; j < options.length; j++) if (options[j].selected) this.append(name, options[j].value);
+        } else {
+          this.append(name, el.value);
+        }
+      } else {
+        this.append(name, el.value);
+      }
+    }
+  }
+}
+FormData.prototype.append = function (name, value) { this._entries.push([String(name), String(value)]); };
+FormData.prototype.set = function (name, value) {
+  var target = String(name);
+  var next = [];
+  var replaced = false;
+  for (var i = 0; i < this._entries.length; i++) {
+    if (this._entries[i][0] === target) {
+      if (!replaced) { next.push([target, String(value)]); replaced = true; }
+    } else {
+      next.push(this._entries[i]);
+    }
+  }
+  if (!replaced) next.push([target, String(value)]);
+  this._entries = next;
+};
+FormData.prototype.delete = function (name) { var target = String(name); this._entries = this._entries.filter(function (entry) { return entry[0] !== target; }); };
+FormData.prototype.get = function (name) { var target = String(name); for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === target) return this._entries[i][1]; return null; };
+FormData.prototype.getAll = function (name) { var target = String(name); var out = []; for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === target) out.push(this._entries[i][1]); return out; };
+FormData.prototype.has = function (name) { return this.get(name) !== null; };
+FormData.prototype.entries = function () {
+  var entries = this._entries.slice();
+  var index = 0;
+  var iterator = { next: function () { if (index >= entries.length) return { value: undefined, done: true }; var current = index++; return { value: [entries[current][0], entries[current][1]], done: false }; } };
+  iterator[Symbol.iterator] = function () { return this; };
+  return iterator;
+};
+FormData.prototype.keys = function () {
+  var iterator = this.entries();
+  var original = iterator.next;
+  iterator.next = function () { var item = original.call(this); if (!item.done) item.value = item.value[0]; return item; };
+  return iterator;
+};
+FormData.prototype.values = function () {
+  var iterator = this.entries();
+  var original = iterator.next;
+  iterator.next = function () { var item = original.call(this); if (!item.done) item.value = item.value[1]; return item; };
+  return iterator;
+};
+FormData.prototype.forEach = function (callback, thisArg) {
+  for (var i = 0; i < this._entries.length; i++) callback.call(thisArg, this._entries[i][1], this._entries[i][0], this);
+};
+FormData.prototype[Symbol.iterator] = FormData.prototype.entries;
+
+function __serializeBody(body, headers) {
+  if (body === undefined || body === null) return null;
+  var hasContentType = false;
+  for (var existing in headers) if (String(existing).toLowerCase() === 'content-type') hasContentType = true;
+  if (body instanceof URLSearchParams) {
+    if (!hasContentType) headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+    return body.toString();
+  }
+  if (body instanceof FormData) {
+    var boundary = '----ChromatinFormBoundary' + Math.random().toString(16).slice(2);
+    var parts = [];
+    for (var i = 0; i < body._entries.length; i++) {
+      var name = body._entries[i][0].replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+      parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + String(body._entries[i][1]) + '\r\n');
+    }
+    parts.push('--' + boundary + '--\r\n');
+    if (!hasContentType) headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary;
+    return parts.join('');
+  }
+  return String(body);
+}
+
 // ---- Fetch / XHR ----
 function Headers(init) {
   this._map = {};
@@ -2247,11 +2346,12 @@ function fetch(input, init) {
       for (var key in init.headers) headers[String(key)] = String(init.headers[key]);
     }
   }
+  var serializedBody = __serializeBody(init.body, headers);
   var payload = {
     url: String(input && input.url !== undefined ? input.url : input),
     method: String(init.method || 'GET').toUpperCase(),
     headers: headers,
-    body: init.body === undefined || init.body === null ? null : String(init.body),
+    body: serializedBody,
     credentials: init.credentials || 'same-origin'
   };
   return new Promise(function (resolve, reject) {
@@ -2268,6 +2368,7 @@ function fetch(input, init) {
 window.fetch = fetch;
 window.Headers = Headers;
 window.Response = Response;
+window.FormData = FormData;
 
 function XMLHttpRequest() {
   this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = '';
@@ -2293,7 +2394,10 @@ XMLHttpRequest.prototype.send = function (body) {
   var self = this;
   var perform = function () {
     try {
-      var data = __bridge('fetch', { url: self._url, method: self._method, headers: self._headers, body: body === undefined || body === null ? null : String(body), credentials: 'same-origin' });
+      var xhrHeaders = {};
+      for (var headerName in self._headers) xhrHeaders[headerName] = self._headers[headerName];
+      var xhrBody = __serializeBody(body, xhrHeaders);
+      var data = __bridge('fetch', { url: self._url, method: self._method, headers: xhrHeaders, body: xhrBody, credentials: 'same-origin' });
       self.status = data.status; self.statusText = data.statusText || ''; self.responseText = data.body || '';
       self._responseHeaders = data.headers || {};
       if (self.responseType === 'json') { try { self.response = JSON.parse(self.responseText); } catch (e) { self.response = null; } }

@@ -826,7 +826,7 @@ try {
   sp.append('c', '3');
   sp.set('a', '9');
   sp.delete('b');
-  out.push('SP:' + sp.toString() + '|' + sp.get('a') + '|' + sp.getAll('a').length + '|' + sp.has('c') + '|' + sp.size);
+  out.push('SP:' + sp.toString() + '|' + sp.get('a') + '|' + sp.getAll('a').length + '|' + sp.has('c') + '|' + sp.size + '|' + Array.from(sp.keys()).join(','));
   var details = [];
   var ce = new CustomEvent('lens-ping', { detail: { n: 7 } });
   document.addEventListener('lens-ping', function (e) {
@@ -859,7 +859,7 @@ document.getElementById('out').textContent = out.join(';');
     let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
     let text = text["text"].as_str().unwrap().to_string();
     assert!(text.contains("URL:/path?x=1&y=hello+world#part|hello world|127.0.0.1"), "URL API failed: {text}");
-    assert!(text.contains("SP:a=9&c=3|9|1|true|2"), "URLSearchParams failed: {text}");
+    assert!(text.contains("SP:a=9&c=3|9|1|true|2|a,c"), "URLSearchParams failed: {text}");
     assert!(text.contains("EV:true:true:7:lens-ping:true:true"), "CustomEvent failed: {text}");
     assert!(text.contains("CANCEL:true:false"), "preventDefault/dispatchEvent failed: {text}");
     assert!(text.contains("HIST:/changed|?q=2|1|2"), "history.pushState failed: {text}");
@@ -910,6 +910,115 @@ fn dom_geometry_matching_and_element_from_point_work() {
     assert_eq!(parsed["point"], json!(true), "{parsed}");
     assert_eq!(parsed["none"], json!(true), "{parsed}");
     assert_eq!(parsed["win"], json!([800, 600, 1]), "{parsed}");
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
+#[test]
+fn formdata_and_request_body_serialization_work() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            thread::spawn(move || {
+                let mut stream = stream;
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_length = 0usize;
+                let mut content_type = String::new();
+                loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..read]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head.lines().skip(1) {
+                                if let Some((name, value)) = line.split_once(':') {
+                                    if name.trim().eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    } else if name.trim().eq_ignore_ascii_case("content-type") {
+                                        content_type = value.trim().to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+                let request_line = String::from_utf8_lossy(&raw).lines().next().unwrap_or("").to_string();
+                let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+                let (content_type_response, body) = if path == "/submit" {
+                    let end = header_end.unwrap_or(raw.len());
+                    let body_bytes = if end <= raw.len() { &raw[end..] } else { &[] };
+                    let response = json!({
+                        "status": "ok",
+                        "contentType": content_type,
+                        "body": String::from_utf8_lossy(body_bytes).to_string(),
+                    });
+                    ("application/json", response.to_string())
+                } else {
+                    (
+                        "text/html; charset=utf-8",
+                        r#"<!doctype html><html><body>
+<p id="out">WAIT</p>
+<form id="f"><input name="name" value="Ada"><input type="checkbox" name="agree" checked><input type="checkbox" name="skip"><input name="disabled" value="no" disabled></form>
+<script>
+var fd = new FormData(document.getElementById('f'));
+fd.append('extra', 'hi there');
+fd.set('name', 'Grace');
+var direct = new FormData();
+direct.append('a', '1'); direct.append('a', '2'); direct.set('a', '3');
+var info = { direct: direct.getAll('a'), keys: Array.from(direct.keys()) };
+fetch('/submit', { method: 'POST', body: fd })
+  .then(function (r) { return r.json(); })
+  .then(function (data) {
+    info.status = data.status; info.contentType = data.contentType; info.body = data.body;
+    return fetch('/submit', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ x: '1', y: 'two' }) });
+  })
+  .then(function (r) { return r.json(); })
+  .then(function (data) {
+    info.formStatus = data.status; info.formType = data.contentType; info.formBody = data.body;
+    document.getElementById('out').textContent = JSON.stringify(info);
+  })
+  .catch(function (e) { document.getElementById('out').textContent = 'ERR:' + e.message; });
+</script></body></html>"#.to_string(),
+                    )
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type_response}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            });
+        }
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/formdata") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    assert!(!text.contains("WAIT") && !text.contains("ERR:"), "fetch/FormData did not settle: {text}");
+    assert!(text.contains("\"direct\":[\"3\"]"), "FormData set/getAll failed: {text}");
+    assert!(text.contains("multipart/form-data; boundary="), "multipart content type missing: {text}");
+    assert!(text.contains("Grace"), "FormData form field missing: {text}");
+    assert!(text.contains("hi there"), "FormData appended field missing: {text}");
+    assert!(text.contains("\"status\":\"ok\""), "multipart request body missing: {text}");
+    assert!(text.contains("agree"), "checked checkbox missing: {text}");
+    assert!(!text.contains("skip"), "unchecked checkbox should be omitted: {text}");
+    assert!(!text.contains("disabled"), "disabled control should be omitted: {text}");
+    assert!(text.contains("\"formBody\":\"x=1&y=two\""), "URLSearchParams body encoding failed: {text}");
     let _ = cdp.send("Browser.close", json!({}), None);
     let _ = child.wait();
 }
