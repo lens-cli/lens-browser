@@ -275,3 +275,43 @@ fn relative_position_offsets_visual_boxes_without_moving_flow() {
     let hit = layout.hit_test(30.0, 15.0);
     assert_eq!(hit, Some(child), "hit test should use shifted boxes");
 }
+
+#[test]
+fn absolute_and_fixed_positioning_anchor_to_containing_blocks() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #parent { position: relative; width: 400px; height: 300px; }
+        #abs { position: absolute; top: 20px; left: 30px; width: 100px; height: 40px; }
+        #stretch { position: absolute; left: 10px; right: 10px; top: 100px; height: 20px; }
+        #br { position: absolute; right: 5px; bottom: 5px; width: 50px; height: 30px; }
+        #fixed { position: fixed; right: 10px; bottom: 10px; width: 20px; height: 20px; }
+        #after { width: 100px; height: 20px; }
+    </style></head><body>
+        <div id="parent">
+            <div id="abs"></div>
+            <div id="stretch"></div>
+            <div id="br"></div>
+            <div id="fixed"></div>
+        </div>
+        <div id="after"></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let abs = box_of("#abs");
+    assert!((abs.x - 30.0).abs() < 0.01 && (abs.y - 20.0).abs() < 0.01, "absolute top/left: {:?}", (abs.x, abs.y));
+    assert!((abs.width - 100.0).abs() < 0.01 && (abs.height - 40.0).abs() < 0.01);
+    let stretch = box_of("#stretch");
+    assert!((stretch.width - 380.0).abs() < 0.01, "left+right stretch width: {}", stretch.width);
+    let br = box_of("#br");
+    assert!((br.x - 345.0).abs() < 0.01 && (br.y - 265.0).abs() < 0.01, "absolute right/bottom: {:?}", (br.x, br.y));
+    let fixed = box_of("#fixed");
+    assert!((fixed.x - 770.0).abs() < 0.01 && (fixed.y - 570.0).abs() < 0.01, "fixed viewport right/bottom: {:?}", (fixed.x, fixed.y));
+    let after = box_of("#after");
+    assert!((after.y - 300.0).abs() < 0.01, "absolute/fixed children must not affect sibling flow: {:?}", (after.x, after.y));
+    let abs_node = doc.query_selector(doc.root, "#abs").unwrap();
+    assert_eq!(layout.hit_test(40.0, 25.0), Some(abs_node), "hit test should hit absolute child");
+}

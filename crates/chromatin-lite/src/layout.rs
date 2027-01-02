@@ -93,6 +93,7 @@ struct Placer<'a> {
     styles: &'a HashMap<usize, ComputedStyle>,
     items: Vec<LayoutItem>,
     boxes: HashMap<usize, (f64, f64, f64, f64, bool)>,
+    containing_blocks: Vec<(f64, f64, f64, f64)>,
 }
 
 impl<'a> Placer<'a> {
@@ -155,6 +156,136 @@ impl<'a> Placer<'a> {
         if let Some(reason) = &style.unsupported {
             return Err(LayoutFailure::unsupported(reason.clone()));
         }
+        if style.position == "absolute" || style.position == "fixed" {
+            return self.layout_out_of_flow(node, &style, *cursor, viewport_width);
+        }
+        self.layout_element_inner(node, style, available_width, cursor, line, parent_x, viewport_width)
+    }
+
+    fn layout_out_of_flow(
+        &mut self,
+        node: usize,
+        style: &ComputedStyle,
+        static_pos: (f64, f64),
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
+        let (cb_x, cb_y, cb_w, cb_h) = if style.position == "fixed" {
+            (0.0, 0.0, viewport_width, 600.0)
+        } else if let Some(&(x, y, w, h)) = self.containing_blocks.last() {
+            (x, y, w, h)
+        } else {
+            (0.0, 0.0, viewport_width, 600.0)
+        };
+        let border = style.border_width;
+        let extras_w = style.padding_left + style.padding_right + 2.0 * border;
+        let extras_h = style.padding_top + style.padding_bottom + 2.0 * border;
+        let border_box = style.box_sizing == "border-box";
+        let left = style.left;
+        let right = style.right;
+        let top = style.top;
+        let bottom = style.bottom;
+        let explicit_width = style.width.or_else(|| style.width_percent.map(|percent| cb_w * percent / 100.0));
+        let mut content_width = match explicit_width {
+            Some(width) if border_box => (width - extras_w).max(0.0),
+            Some(width) => width.max(0.0),
+            None if left.is_some() && right.is_some() => {
+                (cb_w - left.unwrap_or(0.0) - right.unwrap_or(0.0) - style.margin_left - style.margin_right - extras_w).max(0.0)
+            }
+            None => {
+                let tag = self.doc.tag_name(node).unwrap_or("").to_string();
+                let (default_w, _) = default_control_size(self.doc, node, &tag, style.font_size);
+                let is_control = matches!(tag.as_str(), "button" | "input" | "select" | "textarea");
+                let text_content = self.doc.text_content(node);
+                let intrinsic = if is_control {
+                    (default_w - extras_w).max(0.0)
+                } else if !text_content.trim().is_empty() {
+                    text_width(text_content.trim(), style.font_size)
+                } else {
+                    0.0
+                };
+                let available = (cb_w - left.unwrap_or(0.0) - right.unwrap_or(0.0) - style.margin_left - style.margin_right - extras_w).max(0.0);
+                intrinsic.min(available)
+            }
+        };
+        if let Some(limit) = style.max_width.or_else(|| style.max_width_percent.map(|percent| cb_w * percent / 100.0)) {
+            let max_content = if border_box { (limit - extras_w).max(0.0) } else { limit.max(0.0) };
+            content_width = content_width.min(max_content);
+        }
+        let outer_width = content_width + extras_w;
+        let x = if let Some(left) = left {
+            cb_x + left + style.margin_left
+        } else if let Some(right) = right {
+            cb_x + cb_w - right - outer_width - style.margin_right
+        } else {
+            static_pos.0 + style.margin_left
+        };
+        let content_height = match style.height {
+            Some(height) if border_box => Some((height - extras_h).max(0.0)),
+            Some(height) => Some(height.max(0.0)),
+            None if top.is_some() && bottom.is_some() => Some(
+                (cb_h - top.unwrap_or(0.0) - bottom.unwrap_or(0.0) - style.margin_top - style.margin_bottom - extras_h).max(0.0),
+            ),
+            None => None,
+        };
+        let initial_y = if let Some(top) = top {
+            cb_y + top + style.margin_top
+        } else if bottom.is_none() {
+            static_pos.1 + style.margin_top
+        } else {
+            0.0
+        };
+        let mut placed = style.clone();
+        placed.position = "relative".to_string();
+        placed.top = None;
+        placed.right = None;
+        placed.bottom = None;
+        placed.left = None;
+        placed.display = "block".to_string();
+        placed.width = Some(content_width);
+        placed.width_percent = None;
+        placed.height = content_height;
+        placed.box_sizing = "content-box".to_string();
+        placed.margin_top = 0.0;
+        placed.margin_bottom = 0.0;
+        placed.margin_left = 0.0;
+        placed.margin_right = 0.0;
+        placed.margin_left_auto = false;
+        placed.margin_right_auto = false;
+        let item_start = self.items.len();
+        let mut temp_cursor = (x, initial_y);
+        let mut temp_line = (0.0, 0.0);
+        self.layout_element_inner(node, placed, content_width, &mut temp_cursor, &mut temp_line, x, viewport_width)?;
+        if top.is_none() {
+            if let Some(bottom) = bottom {
+                let actual_height = self.boxes.get(&node).map(|entry| entry.3).unwrap_or(0.0);
+                let target_y = cb_y + cb_h - bottom - style.margin_bottom - actual_height;
+                let dy = target_y - initial_y;
+                if dy != 0.0 {
+                    for item in &mut self.items[item_start..] {
+                        item.y += dy;
+                    }
+                    let moved: Vec<usize> = self.items[item_start..].iter().map(|item| item.node).collect();
+                    for moved_node in moved {
+                        if let Some(entry) = self.boxes.get_mut(&moved_node) {
+                            entry.1 += dy;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(outer_width)
+    }
+
+    fn layout_element_inner(
+        &mut self,
+        node: usize,
+        style: ComputedStyle,
+        available_width: f64,
+        cursor: &mut (f64, f64),
+        line: &mut (f64, f64),
+        parent_x: f64,
+        viewport_width: f64,
+    ) -> Result<f64, LayoutFailure> {
         let visible = style.visibility != "hidden" && style.visibility != "collapse";
         let tag = self.doc.tag_name(node).unwrap_or("").to_string();
         let item_start = self.items.len();
@@ -208,12 +339,24 @@ impl<'a> Placer<'a> {
             let y = cursor.1 + style.margin_top;
             let inner_x = x + border + style.padding_left;
             let inner_y = y + border + style.padding_top;
+            let positioned = style.position != "static";
+            if positioned {
+                let cb_height = match style.height {
+                    Some(height) if border_box => (height - 2.0 * border).max(0.0),
+                    Some(height) => height + style.padding_top + style.padding_bottom,
+                    None => 0.0,
+                };
+                self.containing_blocks.push((x + border, y + border, (outer_width - 2.0 * border).max(0.0), cb_height));
+            }
             self.record_box(node, x, y, outer_width, style.height.unwrap_or(0.0), visible);
             let mut content_cursor = (inner_x, inner_y);
             let mut content_line = (0.0, 0.0);
             let children = self.doc.node(node).map(|item| item.children.clone()).unwrap_or_default();
             for child in children {
                 self.layout_child(child, content_width, &mut content_cursor, &mut content_line, inner_x, visible, viewport_width)?;
+            }
+            if positioned {
+                self.containing_blocks.pop();
             }
             let auto_content_height = (content_cursor.1 + content_line.1 - inner_y).max(0.0);
             let content_height = match style.height {
@@ -287,6 +430,10 @@ impl<'a> Placer<'a> {
         }
         let x = cursor.0 + style.margin_left;
         let y = cursor.1 + style.margin_top;
+        let positioned = style.position != "static";
+        if positioned {
+            self.containing_blocks.push((x + border, y + border, (width - 2.0 * border).max(0.0), (height - 2.0 * border).max(0.0)));
+        }
         self.record_box(node, x, y, width, height, visible);
         if style.display == "inline-block" || is_control {
             let inner_x = x + border + style.padding_left;
@@ -318,6 +465,9 @@ impl<'a> Placer<'a> {
             for child in children {
                 self.layout_child(child, available_width - (cursor.0 - parent_x), cursor, line, parent_x, visible, viewport_width)?;
             }
+        }
+        if positioned {
+            self.containing_blocks.pop();
         }
         cursor.0 = x + width + style.margin_right;
         line.1 = line.1.max(height + style.margin_top + style.margin_bottom);
@@ -433,6 +583,7 @@ pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutRe
         styles: &styles,
         items: Vec::new(),
         boxes: HashMap::new(),
+        containing_blocks: Vec::new(),
     };
     fn hidden_in_tree(doc: &DomDocument, styles: &HashMap<usize, ComputedStyle>, node: usize) -> bool {
         let mut current = Some(node);

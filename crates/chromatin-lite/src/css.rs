@@ -299,11 +299,8 @@ impl StyleSheet {
                 }
                 "visibility" => style.visibility = lower,
                 "position" => {
-                    if matches!(lower.as_str(), "fixed" | "sticky") {
+                    if lower == "sticky" {
                         style.unsupported = Some(format!("unsupported position value: {lower}"));
-                    }
-                    if lower == "absolute" {
-                        style.unsupported = Some("unsupported position value: absolute".to_string());
                     }
                     style.position = lower;
                 }
