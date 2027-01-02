@@ -104,6 +104,59 @@ struct FlexItem {
     style: ComputedStyle,
 }
 
+enum TrackSizing {
+    Fixed(f64),
+    Flex { weight: f64, min: f64 },
+    Content { min: f64, max: Option<f64> },
+}
+
+fn classify_grid_track(track: &GridTrack, basis: Option<f64>) -> TrackSizing {
+    match track {
+        GridTrack::Px(value) => TrackSizing::Fixed((*value).max(0.0)),
+        GridTrack::Percent(percent) => basis
+            .map(|basis| TrackSizing::Fixed((basis * percent / 100.0).max(0.0)))
+            .unwrap_or(TrackSizing::Content { min: 0.0, max: None }),
+        GridTrack::Fr(weight) => {
+            if basis.is_some() {
+                TrackSizing::Flex { weight: weight.max(0.0), min: 0.0 }
+            } else {
+                TrackSizing::Content { min: 0.0, max: None }
+            }
+        }
+        GridTrack::Auto => TrackSizing::Content { min: 0.0, max: None },
+        GridTrack::FitContent(inner) => {
+            let max = match inner.as_ref() {
+                GridTrack::Px(value) => Some((*value).max(0.0)),
+                GridTrack::Percent(percent) => basis.map(|basis| (basis * percent / 100.0).max(0.0)),
+                _ => None,
+            };
+            TrackSizing::Content { min: 0.0, max }
+        }
+        GridTrack::MinMax { min, max } => {
+            let min_value = match min.as_ref() {
+                GridTrack::Px(value) => (*value).max(0.0),
+                GridTrack::Percent(percent) => basis.map(|basis| (basis * percent / 100.0).max(0.0)).unwrap_or(0.0),
+                _ => 0.0,
+            };
+            match max.as_ref() {
+                GridTrack::Fr(weight) => {
+                    if basis.is_some() {
+                        TrackSizing::Flex { weight: weight.max(0.0), min: min_value }
+                    } else {
+                        TrackSizing::Content { min: min_value, max: None }
+                    }
+                }
+                GridTrack::Auto => TrackSizing::Content { min: min_value, max: None },
+                GridTrack::Px(value) => TrackSizing::Content { min: min_value, max: Some((*value).max(min_value)) },
+                GridTrack::Percent(percent) => basis
+                    .map(|basis| TrackSizing::Content { min: min_value, max: Some((basis * percent / 100.0).max(min_value)) })
+                    .unwrap_or(TrackSizing::Content { min: min_value, max: None }),
+                _ => TrackSizing::Content { min: min_value, max: None },
+            }
+        }
+    }
+}
+
 impl<'a> Placer<'a> {
     fn style(&self, node: usize) -> &ComputedStyle {
         self.styles.get(&node).unwrap_or_else(|| unreachable!("style missing"))
@@ -1332,10 +1385,15 @@ impl<'a> Placer<'a> {
             widths[col] = widths[col].max(content + extras_w + m_left + m_right);
         }
         for (index, track) in tracks.iter().enumerate() {
-            match track {
-                GridTrack::Px(value) => widths[index] = value.max(0.0),
-                GridTrack::Percent(percent) => widths[index] = (available_width * percent / 100.0).max(0.0),
-                GridTrack::Fr(_) | GridTrack::Auto => {}
+            match classify_grid_track(track, Some(available_width)) {
+                TrackSizing::Fixed(value) => widths[index] = value,
+                TrackSizing::Flex { min, .. } => widths[index] = widths[index].max(min),
+                TrackSizing::Content { min, max } => {
+                    widths[index] = widths[index].max(min);
+                    if let Some(limit) = max {
+                        widths[index] = widths[index].min(limit.max(min));
+                    }
+                }
             }
         }
         let gaps = if columns > 1 { style.gap_column * (columns - 1) as f64 } else { 0.0 };
@@ -1570,55 +1628,85 @@ impl<'a> Placer<'a> {
                 .max(1);
             let gaps_width = if columns > 1 { column_gap * (columns - 1) as f64 } else { 0.0 };
             let mut column_widths = vec![0.0f64; columns];
-            let mut total_fr = 0.0;
             let mut fixed_sum = 0.0;
-            let mut auto_columns = Vec::new();
+            let mut flex_columns: Vec<(usize, f64, f64)> = Vec::new();
+            let mut content_columns: Vec<(usize, f64, Option<f64>)> = Vec::new();
             for (index, track) in tracks.iter().enumerate() {
-                match track {
-                    GridTrack::Px(value) => {
-                        column_widths[index] = value.max(0.0);
-                        fixed_sum += value.max(0.0);
-                    }
-                    GridTrack::Percent(percent) => {
-                        let value = (content_width * percent / 100.0).max(0.0);
+                match classify_grid_track(track, Some(content_width)) {
+                    TrackSizing::Fixed(value) => {
                         column_widths[index] = value;
                         fixed_sum += value;
                     }
-                    GridTrack::Fr(weight) => total_fr += weight.max(0.0),
-                    GridTrack::Auto => auto_columns.push(index),
+                    TrackSizing::Flex { weight, min } => flex_columns.push((index, weight, min)),
+                    TrackSizing::Content { min, max } => content_columns.push((index, min, max)),
                 }
             }
-            if !auto_columns.is_empty() {
-                let mut intrinsic = vec![0.0f64; auto_columns.len()];
+            if !content_columns.is_empty() {
+                let mut intrinsic = vec![0.0f64; content_columns.len()];
                 for (item_index, item) in items.iter().enumerate() {
-                    let (row, col, _, col_span) = placements[item_index];
-                    let _ = row;
+                    let (_, col, _, col_span) = placements[item_index];
                     if col_span != 1 {
                         continue;
                     }
-                    if let Some(position) = auto_columns.iter().position(|&index| index == col) {
+                    if let Some(position) = content_columns.iter().position(|&(index, _, _)| index == col) {
                         let (extras_w, _) = Self::flex_item_extras(item);
                         let (m_left, m_right, _, _) = Self::flex_item_margins(item);
                         intrinsic[position] = intrinsic[position]
                             .max(self.flex_intrinsic_content_width(item) + extras_w + m_left + m_right);
                     }
                 }
-                for (position, &col) in auto_columns.iter().enumerate() {
-                    column_widths[col] = intrinsic[position];
-                    fixed_sum += intrinsic[position];
+                for (position, &(col, min, max)) in content_columns.iter().enumerate() {
+                    let mut width = intrinsic[position].max(min);
+                    if let Some(limit) = max {
+                        width = width.min(limit.max(min));
+                    }
+                    column_widths[col] = width;
+                    fixed_sum += width;
                 }
             }
             let remaining = (content_width - gaps_width - fixed_sum).max(0.0);
-            if total_fr > 0.0 {
-                for (index, track) in tracks.iter().enumerate() {
-                    if let GridTrack::Fr(weight) = track {
-                        column_widths[index] = remaining * (weight.max(0.0) / total_fr);
+            if !flex_columns.is_empty() {
+                let total_fr: f64 = flex_columns.iter().map(|(_, weight, _)| *weight).sum();
+                if total_fr > 0.0 {
+                    for &(index, weight, min) in &flex_columns {
+                        column_widths[index] = (remaining * (weight / total_fr)).max(min);
+                    }
+                } else {
+                    for &(index, _, min) in &flex_columns {
+                        column_widths[index] = min;
                     }
                 }
-            } else if !auto_columns.is_empty() && remaining > 0.0 {
-                let share = remaining / auto_columns.len() as f64;
-                for &col in &auto_columns {
-                    column_widths[col] += share;
+            } else if !content_columns.is_empty() && remaining > 0.0 {
+                let mut leftover = remaining;
+                let mut active: Vec<usize> = (0..content_columns.len()).collect();
+                for _ in 0..content_columns.len() + 2 {
+                    if leftover <= 0.001 || active.is_empty() {
+                        break;
+                    }
+                    let share = leftover / active.len() as f64;
+                    let mut used = 0.0;
+                    let mut next_active = Vec::new();
+                    for &position in &active {
+                        let (col, min, max) = content_columns[position];
+                        let current = column_widths[col];
+                        let cap = max.map(|limit| limit.max(min));
+                        let add = match cap {
+                            Some(limit) => (limit - current).max(0.0).min(share),
+                            None => share,
+                        };
+                        if add > 0.0 {
+                            column_widths[col] += add;
+                            used += add;
+                        }
+                        if cap.map(|limit| column_widths[col] < limit - 0.001).unwrap_or(true) {
+                            next_active.push(position);
+                        }
+                    }
+                    if used <= 0.001 {
+                        break;
+                    }
+                    leftover -= used;
+                    active = next_active;
                 }
             }
             struct GridCell {
@@ -1688,41 +1776,39 @@ impl<'a> Placer<'a> {
             }
             row_tracks.truncate(rows);
             let mut row_heights = vec![0.0f64; rows];
-            let mut row_fixed = vec![false; rows];
-            let mut row_content_based = vec![true; rows];
-            let mut row_fr_total = 0.0;
-            let mut row_fr_tracks = Vec::new();
+            let mut row_content_based = vec![false; rows];
+            let mut row_min = vec![0.0f64; rows];
+            let mut row_max: Vec<Option<f64>> = vec![None; rows];
+            let mut row_flex_tracks: Vec<(usize, f64, f64)> = Vec::new();
             for (index, track) in row_tracks.iter().enumerate() {
-                match track {
-                    GridTrack::Px(value) => {
-                        row_heights[index] = value.max(0.0);
-                        row_fixed[index] = true;
-                        row_content_based[index] = false;
+                match classify_grid_track(track, explicit_content_height) {
+                    TrackSizing::Fixed(value) => {
+                        row_heights[index] = value;
                     }
-                    GridTrack::Percent(percent) => {
-                        if let Some(height) = explicit_content_height {
-                            row_heights[index] = (height * percent / 100.0).max(0.0);
-                            row_fixed[index] = true;
-                            row_content_based[index] = false;
-                        }
+                    TrackSizing::Flex { weight, min } => {
+                        row_content_based[index] = true;
+                        row_min[index] = min;
+                        row_flex_tracks.push((index, weight, min));
                     }
-                    GridTrack::Fr(weight) => {
-                        if explicit_content_height.is_some() {
-                            row_content_based[index] = false;
-                            row_fixed[index] = true;
-                            row_fr_total += weight.max(0.0);
-                            row_fr_tracks.push((index, weight.max(0.0)));
-                        }
+                    TrackSizing::Content { min, max } => {
+                        row_content_based[index] = true;
+                        row_min[index] = min;
+                        row_max[index] = max;
                     }
-                    GridTrack::Auto => {}
                 }
             }
             for (item_index, cell) in cells.iter().enumerate() {
                 let (row, _, row_span, _) = placements[item_index];
                 let margins_v = cell.margins.2 + cell.margins.3;
-                if row_span == 1 {
-                    if row_content_based[row] {
-                        row_heights[row] = row_heights[row].max(cell.outer_h + margins_v);
+                if row_span == 1 && row_content_based[row] {
+                    row_heights[row] = row_heights[row].max(cell.outer_h + margins_v);
+                }
+            }
+            for index in 0..rows {
+                if row_content_based[index] {
+                    row_heights[index] = row_heights[index].max(row_min[index]);
+                    if let Some(limit) = row_max[index] {
+                        row_heights[index] = row_heights[index].min(limit.max(row_min[index]));
                     }
                 }
             }
@@ -1734,7 +1820,7 @@ impl<'a> Placer<'a> {
                     let needed = cell.outer_h + cell.margins.2 + cell.margins.3;
                     if current < needed {
                         let deficit = needed - current;
-                        let adjustable: Vec<usize> = (row..(row + row_span).min(rows)).filter(|&index| row_content_based[index] && !row_fixed[index]).collect();
+                        let adjustable: Vec<usize> = (row..(row + row_span).min(rows)).filter(|&index| row_content_based[index]).collect();
                         if !adjustable.is_empty() {
                             let share = deficit / adjustable.len() as f64;
                             for index in adjustable {
@@ -1749,15 +1835,45 @@ impl<'a> Placer<'a> {
             let gaps_height = if rows > 1 { row_gap * (rows - 1) as f64 } else { 0.0 };
             if let Some(height) = explicit_content_height {
                 let base: f64 = row_heights.iter().sum::<f64>() + gaps_height;
-                if row_fr_total > 0.0 {
+                if !row_flex_tracks.is_empty() {
                     let remaining = (height - base).max(0.0);
-                    for (index, weight) in &row_fr_tracks {
-                        row_heights[*index] = remaining * (weight / row_fr_total);
+                    let total_fr: f64 = row_flex_tracks.iter().map(|(_, weight, _)| *weight).sum();
+                    if total_fr > 0.0 {
+                        for &(index, weight, min) in &row_flex_tracks {
+                            row_heights[index] = (row_heights[index] + remaining * (weight / total_fr)).max(min);
+                        }
                     }
                 } else if height > base && rows > 0 {
-                    let extra = (height - base) / rows as f64;
-                    for row_height in &mut row_heights {
-                        *row_height += extra;
+                    let mut leftover = height - base;
+                    let mut active: Vec<usize> = (0..rows)
+                        .filter(|&index| row_content_based[index] && row_max[index].map(|limit| row_heights[index] < limit.max(row_min[index])).unwrap_or(true))
+                        .collect();
+                    for _ in 0..rows + 2 {
+                        if leftover <= 0.001 || active.is_empty() {
+                            break;
+                        }
+                        let share = leftover / active.len() as f64;
+                        let mut used = 0.0;
+                        let mut next_active = Vec::new();
+                        for &index in &active {
+                            let cap = row_max[index].map(|limit| limit.max(row_min[index]));
+                            let add = match cap {
+                                Some(limit) => (limit - row_heights[index]).max(0.0).min(share),
+                                None => share,
+                            };
+                            if add > 0.0 {
+                                row_heights[index] += add;
+                                used += add;
+                            }
+                            if cap.map(|limit| row_heights[index] < limit - 0.001).unwrap_or(true) {
+                                next_active.push(index);
+                            }
+                        }
+                        if used <= 0.001 {
+                            break;
+                        }
+                        leftover -= used;
+                        active = next_active;
                     }
                 }
             }

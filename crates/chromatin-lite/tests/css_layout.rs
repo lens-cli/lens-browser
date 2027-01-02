@@ -447,12 +447,12 @@ fn grid_columns_gap_stretch_placement_and_unsupported_properties() {
     assert!((g4.y - 50.0).abs() < 0.01, "second row y: {}", g4.y);
     assert!((g4.x - 25.0).abs() < 0.01 && (g4.width - 50.0).abs() < 0.01 && (g4.height - 10.0).abs() < 0.01, "justify-self center: {:?}", (g4.x, g4.width, g4.height));
 
-    let auto_rows = r#"<!doctype html><html><body><div style="display: grid; grid-auto-rows: minmax(0, 1fr)"><div>x</div></div></body></html>"#;
+    let auto_rows = r#"<!doctype html><html><body><div style="display: grid; grid-auto-rows: min-content"><div>x</div></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(auto_rows, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("grid-auto-rows"), "{}", err.message);
 
-    let auto_columns = r#"<!doctype html><html><body><div style="display: grid; grid-auto-columns: minmax(0, 1fr)"><div>x</div></div></body></html>"#;
+    let auto_columns = r#"<!doctype html><html><body><div style="display: grid; grid-auto-columns: max-content"><div>x</div></div></body></html>"#;
     let err = compute_layout(&DomDocument::parse(auto_columns, 1), 800.0).unwrap_err();
     assert_eq!(err.code, "unsupported_capability");
     assert!(err.message.contains("grid-auto-columns"), "{}", err.message);
@@ -618,4 +618,40 @@ fn inline_flex_and_inline_grid_share_inline_flow_with_intrinsic_width() {
     assert!((g2.x - 103.0).abs() < 0.01 && (g3.y - 15.0).abs() < 0.01, "inline-grid placement: {:?}", (g2.x, g3.y));
     let after = box_of("#after");
     assert!((after.x - 123.0).abs() < 0.01 && (after.y - 0.0).abs() < 0.01, "inline flow continuation after inline-grid: {:?}", (after.x, after.y));
+}
+
+
+#[test]
+fn grid_minmax_and_fit_content_tracks_resolve() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #fr { display: grid; width: 300px; grid-template-columns: minmax(100px, 1fr) minmax(50px, 1fr); gap: 10px; }
+        #fr > div { height: 10px; }
+        #fit { display: grid; width: 300px; grid-template-columns: fit-content(80px) 1fr; gap: 10px; }
+        #fit2 { height: 10px; }
+        #rows { display: grid; width: 200px; height: 200px; grid-template-rows: minmax(50px, auto) 1fr; gap: 10px; }
+    </style></head><body>
+        <div id="fr"><div id="f1"></div><div id="f2"></div></div>
+        <div id="fit"><div id="fit1">LONG_TEXT_FIT</div><div id="fit2"></div></div>
+        <div id="rows"><div id="rr1"></div><div id="rr2"></div></div>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let f1 = box_of("#f1");
+    let f2 = box_of("#f2");
+    assert!((f1.width - 145.0).abs() < 0.01 && (f2.x - 155.0).abs() < 0.01 && (f2.width - 145.0).abs() < 0.01, "minmax fr tracks: {:?}", (f1.width, f2.x, f2.width));
+    let fit = box_of("#fit");
+    let fit1 = box_of("#fit1");
+    let fit2 = box_of("#fit2");
+    assert!((fit1.width - 80.0).abs() < 0.01 && (fit1.x - fit.x).abs() < 0.01, "fit-content clamp: {:?}", (fit1.x, fit1.width));
+    assert!((fit2.x - fit.x - 90.0).abs() < 0.01 && (fit2.width - 210.0).abs() < 0.01, "remaining fr track after fit-content: {:?}", (fit2.x, fit2.width));
+    let rows = box_of("#rows");
+    let rr1 = box_of("#rr1");
+    let rr2 = box_of("#rr2");
+    assert!((rr1.y - rows.y).abs() < 0.01 && (rr1.height - 50.0).abs() < 0.01, "minmax auto row floor: {:?}", (rr1.y, rr1.height));
+    assert!((rr2.y - rows.y - 60.0).abs() < 0.01 && (rr2.height - 140.0).abs() < 0.01, "fr row remaining height: {:?}", (rr2.y, rr2.height));
 }

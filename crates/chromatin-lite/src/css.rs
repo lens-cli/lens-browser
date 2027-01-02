@@ -8,6 +8,11 @@ pub enum GridTrack {
     Fr(f64),
     Percent(f64),
     Auto,
+    MinMax {
+        min: Box<GridTrack>,
+        max: Box<GridTrack>,
+    },
+    FitContent(Box<GridTrack>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -885,7 +890,7 @@ fn split_css_tokens(value: &str) -> Vec<String> {
     tokens
 }
 
-fn parse_grid_track(token: &str, font_size: f64, root_font_size: f64) -> Option<GridTrack> {
+fn parse_grid_basic(token: &str, font_size: f64, root_font_size: f64) -> Option<GridTrack> {
     let token = token.trim().to_ascii_lowercase();
     if token == "auto" {
         return Some(GridTrack::Auto);
@@ -897,6 +902,33 @@ fn parse_grid_track(token: &str, font_size: f64, root_font_size: f64) -> Option<
         return Some(GridTrack::Percent(percent.max(0.0)));
     }
     parse_length(&token, font_size, root_font_size).map(GridTrack::Px)
+}
+
+fn parse_grid_track(token: &str, font_size: f64, root_font_size: f64) -> Option<GridTrack> {
+    let token = token.trim().to_ascii_lowercase();
+    if let Some(inner) = token.strip_prefix("minmax(").and_then(|rest| rest.strip_suffix(')')) {
+        let (min_token, max_token) = inner.split_once(',')?;
+        let min = parse_grid_basic(min_token, font_size, root_font_size)?;
+        let max = parse_grid_basic(max_token, font_size, root_font_size)?;
+        if matches!(min, GridTrack::Fr(_) | GridTrack::MinMax { .. } | GridTrack::FitContent(_)) {
+            return None;
+        }
+        if matches!(max, GridTrack::MinMax { .. } | GridTrack::FitContent(_)) {
+            return None;
+        }
+        return Some(GridTrack::MinMax {
+            min: Box::new(min),
+            max: Box::new(max),
+        });
+    }
+    if let Some(inner) = token.strip_prefix("fit-content(").and_then(|rest| rest.strip_suffix(')')) {
+        let limit = parse_grid_basic(inner, font_size, root_font_size)?;
+        if !matches!(limit, GridTrack::Px(_) | GridTrack::Percent(_) | GridTrack::Auto) {
+            return None;
+        }
+        return Some(GridTrack::FitContent(Box::new(limit)));
+    }
+    parse_grid_basic(&token, font_size, root_font_size)
 }
 
 enum GridLineSpec {
