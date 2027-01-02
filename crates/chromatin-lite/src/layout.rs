@@ -75,6 +75,11 @@ fn default_control_size(doc: &DomDocument, node: usize, tag: &str, font_size: f6
             let height = doc.attr(node, "height").and_then(|value| value.parse().ok()).unwrap_or(100.0);
             (width, height)
         }
+        "svg" => {
+            let width = doc.attr(node, "width").and_then(|value| value.trim().trim_end_matches("px").parse().ok()).unwrap_or(300.0);
+            let height = doc.attr(node, "height").and_then(|value| value.trim().trim_end_matches("px").parse().ok()).unwrap_or(150.0);
+            (width, height)
+        }
         _ => (0.0, font_size * 1.3),
     }
 }
@@ -454,7 +459,7 @@ impl<'a> Placer<'a> {
         let (default_w, default_h) = default_control_size(self.doc, node, &tag, style.font_size);
         let text_content = self.doc.text_content(node);
         let is_control = matches!(tag.as_str(), "button" | "input" | "select" | "textarea");
-        let is_replaced = tag == "img";
+        let is_replaced = matches!(tag.as_str(), "img" | "svg");
         let default_content_w = if is_control {
             (default_w - extras_w).max(0.0)
         } else if is_replaced {
@@ -2399,7 +2404,7 @@ pub fn compute_layout(doc: &DomDocument, viewport_width: f64) -> Result<LayoutRe
             return;
         }
         if let Some(tag) = doc.tag_name(id) {
-            if matches!(tag, "canvas" | "video" | "audio" | "iframe" | "svg" | "object" | "embed") {
+            if matches!(tag, "canvas" | "video" | "audio" | "iframe" | "object" | "embed") {
                 unsupported_element = Some(format!("unsupported element <{tag}> for lite layout/rendering"));
             }
         }

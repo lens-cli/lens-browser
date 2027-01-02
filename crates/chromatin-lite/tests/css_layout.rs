@@ -719,3 +719,32 @@ fn image_elements_layout_as_placeholder_boxes() {
     let offset = (10 * info.width as usize + 10) * channels;
     assert_eq!((buffer[offset], buffer[offset + 1], buffer[offset + 2]), (238, 238, 238), "img placeholder background not rendered");
 }
+
+#[test]
+fn svg_elements_layout_as_placeholder_boxes() {
+    let html = r#"<!doctype html><html><head><style>
+        body { margin: 0px; }
+        #css-svg { width: 40px; height: 20px; }
+    </style></head><body>
+        <svg id="icon" width="24" height="24"></svg>
+        <svg id="css-svg"></svg>
+    </body></html>"#;
+    let doc = DomDocument::parse(html, 1);
+    let layout = compute_layout(&doc, 800.0).unwrap();
+    let box_of = |selector: &str| {
+        let node = doc.query_selector(doc.root, selector).unwrap();
+        layout.box_for(node).unwrap_or_else(|| panic!("missing box for {selector}"))
+    };
+    let icon = box_of("#icon");
+    assert!((icon.width - 24.0).abs() < 0.01 && (icon.height - 24.0).abs() < 0.01, "svg attribute size: {:?}", (icon.width, icon.height));
+    let css_svg = box_of("#css-svg");
+    assert!((css_svg.width - 40.0).abs() < 0.01 && (css_svg.height - 20.0).abs() < 0.01, "svg CSS size: {:?}", (css_svg.width, css_svg.height));
+    let (png, _) = chromatin_lite::render::render_png(&doc, 800.0).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    let channels = info.color_type.samples();
+    let offset = (5 * info.width as usize + 5) * channels;
+    assert_eq!((buffer[offset], buffer[offset + 1], buffer[offset + 2]), (238, 238, 238), "svg placeholder background not rendered");
+}
