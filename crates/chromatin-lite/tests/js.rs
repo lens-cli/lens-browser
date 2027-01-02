@@ -621,6 +621,59 @@ fn es_module_import_graph_executes_relative_imports_and_singletons() {
     let _ = child.wait();
 }
 
+#[test]
+fn module_loader_rejects_file_cross_origin_and_dynamic_imports() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let hit = Arc::new(AtomicBool::new(false));
+    let hit_b = hit.clone();
+    let port_b = serve(move |_, _| {
+        hit_b.store(true, Ordering::SeqCst);
+        (
+            200,
+            vec![("Content-Type".to_string(), "text/javascript".to_string())],
+            "export default 'LEAK'; globalThis.CROSS_EXECUTED = true;".to_string(),
+        )
+    });
+    let port_a = serve(move |request, _| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let body = match path {
+            "/file.html" => r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import 'file:///etc/passwd'; document.getElementById('out').textContent = 'LEAK';</script></body></html>"#.to_string(),
+            "/cross.html" => format!(r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import value from 'http://127.0.0.1:{port_b}/evil.js'; document.getElementById('out').textContent = 'LEAK:' + value;</script></body></html>"#),
+            "/dynamic.html" => r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">import('file:///etc/passwd').then(function(){ document.getElementById('out').textContent = 'DYN_OK'; }).catch(function(e){ document.getElementById('out').textContent = 'DYN_REJECTED'; });</script></body></html>"#.to_string(),
+            _ => "<p>NOT_FOUND</p>".to_string(),
+        };
+        (200, vec![("Content-Type".to_string(), "text/html".to_string())], body)
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+
+    for path in ["/file.html", "/cross.html"] {
+        cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port_a}{path}") }), Some(&session)).unwrap();
+        let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+        let text = text["text"].as_str().unwrap().to_string();
+        assert!(text.contains("SAFE"), "module failure should leave safe page body: {path}: {text}");
+        assert!(!text.contains("root:x") && !text.contains("LEAK"), "module escape via {path}: {text}");
+    }
+    assert!(!hit.load(Ordering::SeqCst), "cross-origin module was fetched and executed");
+
+    let (mut child2, endpoint2) = start_server(&[]);
+    let mut cdp2 = CdpClient::connect(&endpoint2).unwrap();
+    let (_target2, session2) = create_page(&mut cdp2);
+    cdp2.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port_a}/dynamic.html") }), Some(&session2)).unwrap();
+    let dynamic = cdp2.send("LP.getText", json!({}), Some(&session2)).unwrap();
+    let dynamic = dynamic["text"].as_str().unwrap().to_string();
+    assert!(!dynamic.contains("root:x") && !dynamic.contains("DYN_OK"), "dynamic import leaked or executed: {dynamic}");
+    let sibling = cdp2.send("LP.getText", json!({}), Some(&session2)).unwrap();
+    assert!(sibling["text"].is_string(), "session should remain usable after dynamic import attempt: {sibling}");
+    let _ = cdp2.send("Browser.close", json!({}), None);
+    let _ = child2.wait();
+
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }

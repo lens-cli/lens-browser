@@ -60,7 +60,7 @@ Reproduce: `cargo test --workspace` (browser tests require Chromium).
 
 ## Integrations and UI (S024–S027, S035)
 
-- MCP stdio: initialize/ping/tools/list/tools/call + `lens://skills/chromatin` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
+- MCP stdio: initialize/ping/tools/list/tools/call + `chromatin://skills/chromatin` resource; snapshot→act→verify loop (`mcp_server.rs`, `mcp_http.rs`).
 - MCP HTTP: loopback default; refuses non-loopback bind; missing/wrong bearer 401/403; agent token authorized only for owned profiles; hostile Host/Origin 403; oversized body 413; request read timeouts; same command implementation as CLI (`mcp_http.rs`).
 - Skills bundle: `skills/chromatin/SKILL.md`, `chromatin skills`, MCP resource; version matches CLI (`0.0.0`) (`mcp_http.rs`).
 - WebMCP: page `navigator.modelContext.provideContext` tools discovered via `webmcp.tools`/`chromatin_webmcp_list` and called via `webmcp.call`/`chromatin_webmcp_call`; results redacted (`plugins_webmcp.rs`).

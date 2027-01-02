@@ -322,7 +322,7 @@ fn handle_message(message: &Value, auth: Option<&AuthContext>) -> Option<Value> 
         "tools/list" => respond(tool_list()),
         "resources/list" => respond(json!({
             "resources": [{
-                "uri": "lens://skills/chromatin",
+                "uri": "chromatin://skills/chromatin",
                 "name": SKILL_NAME,
                 "description": "Chromatin agent skill bundle",
                 "mimeType": "text/markdown",
@@ -331,7 +331,7 @@ fn handle_message(message: &Value, auth: Option<&AuthContext>) -> Option<Value> 
         })),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-            if uri != "lens://skills/chromatin" {
+            if uri != "chromatin://skills/chromatin" {
                 return error(-32602, format!("Unknown resource: {uri}"));
             }
             respond(json!({

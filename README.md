@@ -116,7 +116,7 @@ Flow replay uses the same daemon command path; default stops on first failure, `
 - Lite manifest advertises `js.execute`, `layout.compute/hitTest/visibility`, `input.click/type/fill`, `screenshots.capture`, `pdf.render` with explicit constraints (`modules: static-imports-same-origin`, `dynamicImport/topLevelAwait: unsupported`, `webgl/media: unsupported`, supported CSS list).
 
 **MCP, skills, WebMCP, plugins**
-- `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `lens://skills/chromatin` resource.
+- `mcp` — stdio MCP server (protocol `2025-03-26`) exposing the command surface as tools plus the `chromatin://skills/chromatin` resource.
 - `mcp.http [--bind 127.0.0.1] [--port 8765] [--token-file path] [--allow-non-loopback]` — loopback HTTP MCP requiring `Authorization: Bearer <token>` (operator token or agent identity token restricted to owned profiles), with Host/Origin checks, 1 MiB body limit, and read/write timeouts.
 - `skills [--out <path>]` — versioned agent skill bundle matching the CLI version.
 - `webmcp.tools`, `webmcp.call <tool> [argsJson]` — discover and invoke WebMCP tools provided by the current page through `navigator.modelContext`; results are redacted.
