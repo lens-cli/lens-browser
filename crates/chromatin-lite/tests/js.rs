@@ -1023,6 +1023,59 @@ fetch('/submit', { method: 'POST', body: fd })
     let _ = child.wait();
 }
 
+#[test]
+fn mutation_observer_reports_child_attributes_and_subtree() {
+    let port = serve(|_, _| {
+        (
+            200,
+            vec![("Content-Type".to_string(), "text/html".to_string())],
+            r#"<!doctype html><html><body>
+<div id="root"><span id="child">old</span></div><p id="out">WAIT</p>
+<script>
+var callbackRecords = [];
+var mo = new MutationObserver(function (list) { callbackRecords = callbackRecords.concat(list); });
+var root = document.getElementById('root');
+var child = document.getElementById('child');
+mo.observe(root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+root.setAttribute('data-x', '1');
+root.setAttribute('data-x', '2');
+child.textContent = 'new';
+var added = document.createElement('b');
+added.id = 'added';
+root.appendChild(added);
+added.remove();
+var records = mo.takeRecords();
+var summary = records.map(function (r) {
+  return r.type + ':' + (r.attributeName || '') + ':' + (r.oldValue === null ? 'null' : r.oldValue) + ':' + r.target.id + ':' + r.addedNodes.length + ':' + r.removedNodes.length;
+});
+var added2 = document.createElement('i');
+root.appendChild(added2);
+Promise.resolve().then(function () {
+  return new Promise(function (resolve) { setTimeout(resolve, 0); });
+}).then(function () {
+  document.getElementById('out').textContent = JSON.stringify({ summary: summary, callbackCount: callbackRecords.length, callbackType: callbackRecords[0] && callbackRecords[0].type });
+});
+</script></body></html>"#.to_string(),
+        )
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/mutations") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    assert!(!text.contains("WAIT"), "observer test did not finish: {text}");
+    assert!(text.contains("attributes:data-x:null:root:0:0"), "first attribute record missing: {text}");
+    assert!(text.contains("attributes:data-x:1:root:0:0"), "attribute oldValue missing: {text}");
+    assert!(text.contains("childList::null:child:1:1"), "subtree childList record missing: {text}");
+    assert!(text.contains("childList::null:root:1:0"), "append child record missing: {text}");
+    assert!(text.contains("childList::null:root:0:1"), "remove child record missing: {text}");
+    assert!(text.contains("\"callbackCount\":1"), "async observer callback not delivered once: {text}");
+    assert!(text.contains("\"callbackType\":\"childList\""), "async callback record type wrong: {text}");
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
 fn shot_data(value: &Value) -> &str {
     value["data"].as_str().expect("capture data")
 }

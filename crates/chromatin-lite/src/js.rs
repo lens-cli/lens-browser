@@ -2415,6 +2415,188 @@ XMLHttpRequest.prototype.send = function (body) {
 };
 window.XMLHttpRequest = XMLHttpRequest;
 window.Promise = Promise;
+
+function MutationObserver(callback) {
+  if (typeof callback !== 'function') throw new TypeError('MutationObserver callback must be a function');
+  this._callback = callback;
+  this._observations = [];
+  this._records = [];
+  this._scheduled = false;
+}
+MutationObserver.prototype.observe = function (target, options) {
+  if (!target || target._id === undefined || target._epoch === undefined) throw new TypeError('observe requires a Node');
+  options = options || {};
+  var wantsChildList = Boolean(options.childList);
+  var wantsAttributes = Boolean(options.attributes);
+  var wantsCharacterData = Boolean(options.characterData);
+  if (!wantsChildList && !wantsAttributes && !wantsCharacterData) {
+    throw new TypeError('MutationObserver options must include childList, attributes, or characterData');
+  }
+  this._observations = this._observations.filter(function (obs) {
+    return !(obs.id === target._id && obs.epoch === target._epoch);
+  });
+  this._observations.push({
+    id: target._id,
+    epoch: target._epoch,
+    childList: wantsChildList,
+    attributes: wantsAttributes,
+    characterData: wantsCharacterData,
+    subtree: Boolean(options.subtree),
+    attributeOldValue: Boolean(options.attributeOldValue),
+    attributeFilter: options.attributeFilter ? Array.prototype.slice.call(options.attributeFilter).map(function (name) { return String(name).toLowerCase(); }) : null,
+    characterDataOldValue: Boolean(options.characterDataOldValue)
+  });
+  if (__mutationObservers.indexOf(this) < 0) __mutationObservers.push(this);
+};
+MutationObserver.prototype.disconnect = function () {
+  this._observations = [];
+  this._records = [];
+  var index = __mutationObservers.indexOf(this);
+  if (index >= 0) __mutationObservers.splice(index, 1);
+};
+MutationObserver.prototype.takeRecords = function () {
+  var records = this._records.slice();
+  this._records = [];
+  return records;
+};
+var __mutationObservers = [];
+var __domRaw = __dom;
+var __mutationBridgeInstalled = false;
+function __mutationSchedule(observer) {
+  if (observer._scheduled) return;
+  observer._scheduled = true;
+  Promise.resolve().then(function () {
+    observer._scheduled = false;
+    var records = observer._records.slice();
+    observer._records = [];
+    if (!records.length) return;
+    try {
+      observer._callback.call(observer, records, observer);
+    } catch (error) {
+      console.error(error && error.stack ? error.stack : String(error));
+    }
+  });
+}
+function __mutationIsDescendant(epoch, ancestorId, nodeId) {
+  var current = nodeId;
+  while (current !== null && current !== undefined) {
+    if (current === ancestorId) return true;
+    current = __domRaw('parentNode', { epoch: epoch, node: current });
+  }
+  return false;
+}
+function __mutationNotify(epoch, kind, targetId, detail) {
+  if (!__mutationObservers.length || targetId === null || targetId === undefined) return;
+  for (var i = 0; i < __mutationObservers.length; i++) {
+    var observer = __mutationObservers[i];
+    if (!observer._observations.length || observer._targetsHandling) continue;
+    for (var j = 0; j < observer._observations.length; j++) {
+      var obs = observer._observations[j];
+      if (obs.epoch !== epoch) continue;
+      if (obs.id !== targetId && !(obs.subtree && __mutationIsDescendant(epoch, obs.id, targetId))) continue;
+      if (kind === 'childList' && !obs.childList) continue;
+      if (kind === 'attributes') {
+        if (!obs.attributes) continue;
+        var attributeName = String(detail.attributeName || '').toLowerCase();
+        if (obs.attributeFilter && obs.attributeFilter.indexOf(attributeName) < 0) continue;
+      }
+      if (kind === 'characterData' && !obs.characterData) continue;
+      var record = {
+        type: kind,
+        target: __wrap(epoch, targetId),
+        addedNodes: [],
+        removedNodes: [],
+        previousSibling: null,
+        nextSibling: null,
+        attributeName: kind === 'attributes' ? String(detail.attributeName || '').toLowerCase() : null,
+        attributeNamespace: null,
+        oldValue: kind === 'attributes' ? (obs.attributeOldValue ? detail.oldValue : null) : (kind === 'characterData' ? (obs.characterDataOldValue ? detail.oldValue : null) : null)
+      };
+      if (kind === 'childList') {
+        if (detail.added) for (var a = 0; a < detail.added.length; a++) record.addedNodes.push(__wrap(epoch, detail.added[a]));
+        if (detail.removed) for (var r = 0; r < detail.removed.length; r++) record.removedNodes.push(__wrap(epoch, detail.removed[r]));
+      }
+      observer._records.push(record);
+      __mutationSchedule(observer);
+      break;
+    }
+  }
+}
+function __mutationIds(values) {
+  if (!Array.isArray(values)) return [];
+  var ids = [];
+  for (var i = 0; i < values.length; i++) ids.push(Number(values[i]));
+  return ids;
+}
+function __mutationDiffChildren(before, after) {
+  var beforeIds = __mutationIds(before);
+  var afterIds = __mutationIds(after);
+  var removed = beforeIds.filter(function (id) { return afterIds.indexOf(id) < 0; });
+  var added = afterIds.filter(function (id) { return beforeIds.indexOf(id) < 0; });
+  return { removed: removed, added: added };
+}
+function __installMutationObserverBridge() {
+  if (__mutationBridgeInstalled) return;
+  __mutationBridgeInstalled = true;
+  __dom = function (op, payload) {
+    payload = payload || {};
+    var epoch = payload.epoch !== undefined ? payload.epoch : (typeof document !== 'undefined' ? document._epoch : 0);
+    var watching = __mutationObservers.length > 0;
+    var beforeChildren = null;
+    var beforeNodeType = null;
+    var oldAttribute = null;
+    var oldParent = null;
+    if (watching) {
+      if (op === 'setProperty' && (payload.name === 'textContent' || payload.name === 'innerText' || payload.name === 'innerHTML')) {
+        beforeNodeType = __domRaw('nodeType', { epoch: epoch, node: payload.node });
+        if (beforeNodeType === 3) {
+          oldAttribute = __domRaw('getProperty', { epoch: epoch, node: payload.node, name: 'textContent' });
+        } else {
+          beforeChildren = __domRaw('childNodes', { epoch: epoch, node: payload.node });
+        }
+      } else if (op === 'setAttribute' || op === 'removeAttribute') {
+        oldAttribute = __domRaw('getAttribute', { epoch: epoch, node: payload.node, name: payload.name });
+      } else if (op === 'styleSet') {
+        oldAttribute = __domRaw('getAttribute', { epoch: epoch, node: payload.node, name: 'style' });
+      } else if (op === 'setProperty' && (payload.name === 'className' || payload.name === 'class' || payload.name === 'id')) {
+        oldAttribute = __domRaw('getAttribute', { epoch: epoch, node: payload.node, name: payload.name === 'className' ? 'class' : payload.name });
+      } else if (op === 'remove') {
+        oldParent = __domRaw('parentNode', { epoch: epoch, node: payload.node });
+      }
+    }
+    var result = __domRaw(op, payload);
+    if (watching) {
+      if (op === 'setProperty' && (payload.name === 'textContent' || payload.name === 'innerText' || payload.name === 'innerHTML')) {
+        if (beforeNodeType === 3) {
+          __mutationNotify(epoch, 'characterData', payload.node, { oldValue: oldAttribute });
+        } else {
+          var afterChildren = __domRaw('childNodes', { epoch: epoch, node: payload.node });
+          var diff = __mutationDiffChildren(beforeChildren, afterChildren);
+          __mutationNotify(epoch, 'childList', payload.node, { added: diff.added, removed: diff.removed });
+        }
+      } else if (op === 'setAttribute') {
+        __mutationNotify(epoch, 'attributes', payload.node, { attributeName: payload.name, oldValue: oldAttribute });
+      } else if (op === 'removeAttribute') {
+        __mutationNotify(epoch, 'attributes', payload.node, { attributeName: payload.name, oldValue: oldAttribute });
+      } else if (op === 'styleSet') {
+        __mutationNotify(epoch, 'attributes', payload.node, { attributeName: 'style', oldValue: oldAttribute });
+      } else if (op === 'setProperty' && (payload.name === 'className' || payload.name === 'class' || payload.name === 'id')) {
+        __mutationNotify(epoch, 'attributes', payload.node, { attributeName: payload.name === 'className' ? 'class' : payload.name, oldValue: oldAttribute });
+      } else if (op === 'appendChild') {
+        __mutationNotify(epoch, 'childList', payload.parent, { added: [payload.child], removed: [] });
+      } else if (op === 'insertBefore') {
+        __mutationNotify(epoch, 'childList', payload.parent, { added: [payload.node], removed: [] });
+      } else if (op === 'removeChild') {
+        __mutationNotify(epoch, 'childList', payload.parent, { added: [], removed: [payload.child] });
+      } else if (op === 'remove' && oldParent !== null && oldParent !== undefined) {
+        __mutationNotify(epoch, 'childList', oldParent, { added: [], removed: [payload.node] });
+      }
+    }
+    return result;
+  };
+}
+window.MutationObserver = MutationObserver;
+__installMutationObserverBridge();
 "#;
 
 #[cfg(test)]
