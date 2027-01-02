@@ -1327,6 +1327,7 @@ fn dispatch_fetch(state: &Rc<RefCell<PageState>>, payload: &Value) -> Result<Val
         let target_origin = origin_of(&target);
         let same_origin = page_origin == target_origin;
         let credentials_include = credentials == "include";
+        let credentials_omit = credentials == "omit";
         let simple_method = matches!(method.as_str(), "GET" | "HEAD" | "POST");
         let simple_headers = extra_headers
             .iter()
@@ -1379,7 +1380,8 @@ fn dispatch_fetch(state: &Rc<RefCell<PageState>>, payload: &Value) -> Result<Val
         if body.is_some() && !extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
             extra_headers.push(("Content-Type".to_string(), "text/plain;charset=UTF-8".to_string()));
         }
-        let send_cookies = same_origin || credentials_include;
+        let send_cookies = !credentials_omit && (same_origin || credentials_include);
+        let store_cookies = same_origin && !credentials_omit;
         let response = client
             .request(
                 &method,
@@ -1387,7 +1389,7 @@ fn dispatch_fetch(state: &Rc<RefCell<PageState>>, payload: &Value) -> Result<Val
                 &extra_headers,
                 body.as_deref().map(str::as_bytes),
                 send_cookies,
-                same_origin,
+                store_cookies,
             )
             .map_err(|error| err("fetch_failed", format!("Failed to fetch: {}: {}", error.code, error.message)))?;
         if !same_origin {

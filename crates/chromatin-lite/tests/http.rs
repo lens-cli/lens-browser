@@ -322,3 +322,42 @@ fn ipv6_loopback_and_private_literals_are_refused_by_url_validation() {
         assert_eq!(err.code, "ssrf_blocked", "{raw}: {err}");
     }
 }
+
+#[test]
+fn cookie_jar_enforces_host_only_domain_and_httponly_overwrite() {
+    use chromatin_lite::http::CookieJar;
+    let mut jar = CookieJar::new();
+    let origin = url::Url::parse("http://example.com/app").unwrap();
+    jar.store_from(
+        &origin,
+        &[
+            "host=1; Path=/".to_string(),
+            "dom=1; Domain=example.com; Path=/".to_string(),
+            "sec=hidden; Path=/; HttpOnly".to_string(),
+            "domsec=hidden; Domain=example.com; Path=/; HttpOnly".to_string(),
+        ],
+    );
+    let sub = url::Url::parse("http://sub.example.com/").unwrap();
+    let sub_header = jar.header_for(&sub).unwrap_or_default();
+    assert!(sub_header.contains("dom=1"), "Domain cookie should reach subdomain: {sub_header}");
+    assert!(sub_header.contains("domsec=hidden"), "Domain HttpOnly cookie should reach subdomain: {sub_header}");
+    assert!(!sub_header.split("; ").any(|cookie| cookie.starts_with("host=")), "host-only cookie must not reach subdomain: {sub_header}");
+    assert!(!sub_header.split("; ").any(|cookie| cookie.starts_with("sec=")), "host-only HttpOnly cookie must not reach subdomain: {sub_header}");
+
+    let origin_header = jar.header_for(&origin).unwrap_or_default();
+    assert!(origin_header.contains("host=1") && origin_header.contains("sec=hidden"), "{origin_header}");
+    let doc = jar.document_cookie(&origin);
+    assert!(doc.contains("host=1") && doc.contains("dom=1"), "visible cookies missing: {doc}");
+    assert!(!doc.contains("sec=") && !doc.contains("domsec="), "HttpOnly cookie exposed to document.cookie: {doc}");
+
+    jar.set_document_cookie(&origin, "sec=evil; Path=/");
+    let after = jar.header_for(&origin).unwrap_or_default();
+    assert!(after.contains("sec=hidden"), "HttpOnly cookie lost after script overwrite attempt: {after}");
+    assert!(!after.contains("sec=evil"), "script overwrote HttpOnly cookie: {after}");
+    assert!(!jar.document_cookie(&origin).contains("sec="));
+
+    jar.set_document_cookie(&origin, "fresh=yes; Path=/; HttpOnly");
+    let fresh_header = jar.header_for(&origin).unwrap_or_default();
+    assert!(fresh_header.contains("fresh=yes"), "{fresh_header}");
+    assert!(jar.document_cookie(&origin).contains("fresh=yes"), "script-set cookie must remain script-visible even if HttpOnly attribute was supplied");
+}

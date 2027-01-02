@@ -509,7 +509,7 @@ document.getElementById('name').addEventListener('input', function (event) {
         } else if path.starts_with("/unsupported") {
             r#"<!doctype html><html><head><style>#flex { display: flex; }</style></head><body><button id="flex">Flex</button><p>UNSUPPORTED_PAGE_TEXT</p></body></html>"#
         } else if path.starts_with("/media") {
-            r#"<!doctype html><html><head><title>Media</title></head><body><video id="v"></video><p>MEDIA_PAGE_TEXT</p></body></html>"#
+            r#"<!doctype html><html><head><title>Media</title></head><body><canvas id="c" width="32" height="32"></canvas><video id="v"></video><p>MEDIA_PAGE_TEXT</p></body></html>"#
         } else {
             r#"<!doctype html><html><head><title>Render</title><style>body { margin: 0px; } #red { width: 100px; height: 80px; background-color: #ff0000; } #blue { width: 100px; height: 40px; background-color: #0000ff; color: #ffffff; }</style></head><body><div id="red"></div><div id="blue">RENDER_OK</div></body></html>"#
         };
@@ -556,6 +556,10 @@ document.getElementById('name').addEventListener('input', function (event) {
     assert!(media_layout.message.contains("unsupported_capability"), "{}", media_layout.message);
     let media_shot = cdp.send("Page.captureScreenshot", json!({ "format": "png" }), Some(&session)).unwrap_err();
     assert!(media_shot.message.contains("unsupported_capability"), "{}", media_shot.message);
+    let media_pdf = cdp.send("Page.printToPDF", json!({}), Some(&session)).unwrap_err();
+    assert!(media_pdf.message.contains("unsupported_capability"), "{}", media_pdf.message);
+    let media_click = cdp.send("LP.click", json!({ "selector": "#c" }), Some(&session)).unwrap_err();
+    assert!(media_click.message.contains("unsupported_capability"), "{}", media_click.message);
     let media_text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
     assert!(media_text["text"].as_str().unwrap().contains("MEDIA_PAGE_TEXT"), "{media_text}");
 
@@ -673,11 +677,133 @@ fn module_loader_rejects_file_cross_origin_and_dynamic_imports() {
     cdp2.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port_a}/dynamic.html") }), Some(&session2)).unwrap();
     let dynamic = cdp2.send("LP.getText", json!({}), Some(&session2)).unwrap();
     let dynamic = dynamic["text"].as_str().unwrap().to_string();
+    assert!(dynamic.contains("DYN_REJECTED"), "dynamic import should reject cleanly: {dynamic}");
     assert!(!dynamic.contains("root:x") && !dynamic.contains("DYN_OK"), "dynamic import leaked or executed: {dynamic}");
     let sibling = cdp2.send("LP.getText", json!({}), Some(&session2)).unwrap();
     assert!(sibling["text"].is_string(), "session should remain usable after dynamic import attempt: {sibling}");
     let _ = cdp2.send("Browser.close", json!({}), None);
     let _ = child2.wait();
+
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
+#[test]
+fn module_loader_enforces_top_level_await_and_graph_limit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let chain_hits = Arc::new(AtomicUsize::new(0));
+    let chain_hits_handler = chain_hits.clone();
+    let port = serve(move |request, _| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let body = if path == "/tla.html" {
+            r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module">await Promise.resolve(); document.getElementById('out').textContent = 'TLA_OK';</script></body></html>"#.to_string()
+        } else if path == "/cap.html" {
+            r#"<!doctype html><html><body><p id="out">SAFE</p><script type="module" src="/chain/0.js"></script></body></html>"#.to_string()
+        } else if let Some(rest) = path.strip_prefix("/chain/") {
+            chain_hits_handler.fetch_add(1, Ordering::SeqCst);
+            let index: usize = rest.trim_end_matches(".js").parse().unwrap_or(999);
+            if index < 80 {
+                format!("import './{}.js';", index + 1)
+            } else {
+                "document.getElementById('out').textContent = 'CAP_OK';".to_string()
+            }
+        } else {
+            "<p>NOT_FOUND</p>".to_string()
+        };
+        (200, vec![("Content-Type".to_string(), "text/html".to_string())], body)
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/tla.html") }), Some(&session)).unwrap();
+    let tla = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let tla = tla["text"].as_str().unwrap().to_string();
+    assert!(tla.contains("SAFE") && !tla.contains("TLA_OK"), "top-level await should be rejected: {tla}");
+
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port}/cap.html") }), Some(&session)).unwrap();
+    let cap = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let cap = cap["text"].as_str().unwrap().to_string();
+    assert!(cap.contains("SAFE") && !cap.contains("CAP_OK"), "module graph cap should stop execution: {cap}");
+    let hits = chain_hits.load(Ordering::SeqCst);
+    assert!(hits > 0 && hits <= 64, "module graph fetched {hits} chain modules, expected <= 64");
+
+    let _ = cdp.send("Browser.close", json!({}), None);
+    let _ = child.wait();
+}
+
+#[test]
+fn cookies_respect_httponly_domain_path_and_credentials_omit() {
+    let port_a = serve(|request, headers| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        let cookie = header(headers, "cookie").unwrap_or("none").to_string();
+        match path {
+            "/set" => (
+                200,
+                vec![
+                    ("Set-Cookie".to_string(), "sid=visible; Path=/".to_string()),
+                    ("Set-Cookie".to_string(), "secret=hidden; Path=/; HttpOnly".to_string()),
+                    ("Set-Cookie".to_string(), "evil=bad; Path=/; Domain=example.com".to_string()),
+                    ("Set-Cookie".to_string(), "scoped=yes; Path=/foo".to_string()),
+                    ("Content-Type".to_string(), "text/plain".to_string()),
+                ],
+                "SET".to_string(),
+            ),
+            "/cookies.html" => (
+                200,
+                vec![("Content-Type".to_string(), "text/html".to_string())],
+                r#"<!doctype html><html><body>
+<p id="doc">init</p><p id="net">init</p><p id="omit">init</p><p id="foo">init</p><p id="foobar">init</p>
+<script>
+fetch('/set').then(function(){ return fetch('/set'); }).then(function () {
+  document.cookie = 'jsc=ok; Path=/';
+  document.cookie = 'secret=evil; Path=/';
+  document.getElementById('doc').textContent = 'DOC:' + document.cookie;
+  return fetch('/echo');
+}).then(function (r) { return r.text(); }).then(function (t) {
+  document.getElementById('net').textContent = 'NET:' + t;
+  return fetch('/echo', { credentials: 'omit' });
+}).then(function (r) { return r.text(); }).then(function (t) {
+  document.getElementById('omit').textContent = 'OMIT:' + t;
+  return fetch('/foo/echo');
+}).then(function (r) { return r.text(); }).then(function (t) {
+  document.getElementById('foo').textContent = 'FOO:' + t;
+  return fetch('/foobar/echo');
+}).then(function (r) { return r.text(); }).then(function (t) {
+  document.getElementById('foobar').textContent = 'FOOBAR:' + t;
+});
+</script></body></html>"#.to_string(),
+            ),
+            "/echo" | "/foo/echo" | "/foobar/echo" => (200, vec![("Content-Type".to_string(), "text/plain".to_string())], format!("cookie={cookie}")),
+            _ => (404, vec![], "missing".to_string()),
+        }
+    });
+    let (mut child, endpoint) = start_server(&[]);
+    let mut cdp = CdpClient::connect(&endpoint).unwrap();
+    let (_target, session) = create_page(&mut cdp);
+    cdp.send("Page.navigate", json!({ "url": format!("http://127.0.0.1:{port_a}/cookies.html") }), Some(&session)).unwrap();
+    let text = cdp.send("LP.getText", json!({}), Some(&session)).unwrap();
+    let text = text["text"].as_str().unwrap().to_string();
+    let line = |prefix: &str| -> String {
+        text.lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} in {text}"))
+            .to_string()
+    };
+    let doc = line("DOC:");
+    assert!(doc.contains("sid=visible") && doc.contains("jsc=ok"), "document.cookie missing visible cookies: {doc}");
+    assert!(!doc.contains("secret=hidden") && !doc.contains("evil=bad") && !doc.contains("scoped=yes"), "document.cookie leaked protected cookies: {doc}");
+    let net = line("NET:");
+    assert!(net.contains("sid=visible") && net.contains("secret=hidden") && net.contains("jsc=ok"), "network request missing allowed cookies: {net}");
+    assert!(!net.contains("secret=evil"), "script overwrote HttpOnly cookie: {net}");
+    assert!(!net.contains("evil=bad") && !net.contains("scoped=yes"), "invalid-domain or path-mismatched cookie sent: {net}");
+    let omit = line("OMIT:");
+    assert!(omit.contains("cookie=none"), "credentials omit should send no cookies: {omit}");
+    let foo = line("FOO:");
+    assert!(foo.contains("scoped=yes"), "path-matching cookie missing: {foo}");
+    let foobar = line("FOOBAR:");
+    assert!(!foobar.contains("scoped=yes"), "path-boundary cookie leaked to sibling path: {foobar}");
 
     let _ = cdp.send("Browser.close", json!({}), None);
     let _ = child.wait();

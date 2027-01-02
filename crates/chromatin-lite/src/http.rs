@@ -64,6 +64,8 @@ struct StoredCookie {
     domain: String,
     path: String,
     secure: bool,
+    http_only: bool,
+    host_only: bool,
 }
 
 #[derive(Debug, Default)]
@@ -77,7 +79,12 @@ impl CookieJar {
     }
 
     pub fn store_from(&mut self, url: &Url, set_cookies: &[String]) {
+        self.store_from_with(url, set_cookies, true);
+    }
+
+    fn store_from_with(&mut self, url: &Url, set_cookies: &[String], allow_http_only: bool) {
         let host = url.host_str().unwrap_or("").to_lowercase();
+        let host_is_ip = host.parse::<IpAddr>().is_ok();
         let default_path = default_cookie_path(url);
         for raw in set_cookies {
             let mut parts = raw.split(';');
@@ -88,16 +95,28 @@ impl CookieJar {
                 continue;
             }
             let mut domain = host.clone();
+            let mut host_only = true;
             let mut path = default_path.clone();
             let mut secure = false;
+            let mut http_only = false;
+            let mut domain_invalid = false;
             for attribute in parts {
                 let attr = attribute.trim();
                 if let Some((key, val)) = attr.split_once('=') {
                     match key.trim().to_lowercase().as_str() {
                         "domain" => {
                             let candidate = val.trim().trim_start_matches('.').to_lowercase();
-                            if !candidate.is_empty() {
+                            let matches_host = !candidate.is_empty()
+                                && if host_is_ip {
+                                    candidate == host
+                                } else {
+                                    host == candidate || host.ends_with(&format!(".{candidate}"))
+                                };
+                            if matches_host {
                                 domain = candidate;
+                                host_only = false;
+                            } else {
+                                domain_invalid = true;
                             }
                         }
                         "path" => {
@@ -108,9 +127,25 @@ impl CookieJar {
                         }
                         _ => {}
                     }
-                } else if attr.eq_ignore_ascii_case("secure") {
-                    secure = true;
+                } else {
+                    let lower = attr.to_ascii_lowercase();
+                    if lower == "secure" {
+                        secure = true;
+                    } else if lower == "httponly" && allow_http_only {
+                        http_only = true;
+                    }
                 }
+            }
+            if domain_invalid {
+                continue;
+            }
+            if !allow_http_only
+                && self
+                    .cookies
+                    .iter()
+                    .any(|cookie| cookie.http_only && cookie.name == name && cookie.domain == domain && cookie.path == path)
+            {
+                continue;
             }
             self.cookies.retain(|cookie| {
                 !(cookie.name == name && cookie.domain == domain && cookie.path == path)
@@ -121,7 +156,31 @@ impl CookieJar {
                 domain,
                 path,
                 secure,
+                http_only,
+                host_only,
             });
+        }
+    }
+
+    fn domain_matches(host: &str, cookie: &StoredCookie) -> bool {
+        if cookie.host_only {
+            host == cookie.domain
+        } else {
+            host == cookie.domain || host.ends_with(&format!(".{}", cookie.domain))
+        }
+    }
+
+    fn path_matches(cookie_path: &str, request_path: &str) -> bool {
+        if cookie_path == "/" {
+            return true;
+        }
+        if request_path == cookie_path {
+            return true;
+        }
+        if cookie_path.ends_with('/') {
+            request_path.starts_with(cookie_path)
+        } else {
+            request_path.starts_with(&format!("{cookie_path}/"))
         }
     }
 
@@ -134,8 +193,8 @@ impl CookieJar {
             .iter()
             .filter(|cookie| {
                 (secure || !cookie.secure)
-                    && (host == cookie.domain || host.ends_with(&format!(".{}", cookie.domain)))
-                    && path.starts_with(&cookie.path)
+                    && Self::domain_matches(&host, cookie)
+                    && Self::path_matches(&cookie.path, path)
             })
             .map(|cookie| format!("{}={}", cookie.name, cookie.value))
             .collect();
@@ -147,11 +206,25 @@ impl CookieJar {
     }
 
     pub fn document_cookie(&self, url: &Url) -> String {
-        self.header_for(url).unwrap_or_default()
+        let host = url.host_str().unwrap_or("").to_lowercase();
+        let path = url.path();
+        let secure = url.scheme() == "https";
+        let visible: Vec<String> = self
+            .cookies
+            .iter()
+            .filter(|cookie| {
+                !cookie.http_only
+                    && (secure || !cookie.secure)
+                    && Self::domain_matches(&host, cookie)
+                    && Self::path_matches(&cookie.path, path)
+            })
+            .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+            .collect();
+        visible.join("; ")
     }
 
     pub fn set_document_cookie(&mut self, url: &Url, value: &str) {
-        self.store_from(url, &[value.to_string()]);
+        self.store_from_with(url, &[value.to_string()], false);
     }
 
     pub fn all(&self) -> Vec<Value> {
@@ -164,6 +237,8 @@ impl CookieJar {
                     "domain": cookie.domain,
                     "path": cookie.path,
                     "secure": cookie.secure,
+                "httpOnly": cookie.http_only,
+                "hostOnly": cookie.host_only,
                 })
             })
             .collect()

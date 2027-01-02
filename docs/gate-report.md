@@ -1,6 +1,10 @@
 # Chromatin Gate Report
 
-Generated: 2027-01-01. Branch `latch/m0` → `dev`.
+Generated: 2027-01-02. Branch `latch/m0` → `dev`.
+
+## Written recommendation
+
+**PASS for F013 current scope.** Every surface-table operation passes on at least one advertised engine: Chromium covers the full browser surface (including WebGL and media fixtures, with SwiftShader software WebGL enabled), while the lite engine covers its documented anonymous read/interaction/rendering subset and returns explicit `unsupported_capability` outside it (callers start Chromium as a new task; no automatic migration). S028–S030 are closed with recorded adversarial evidence and independent review. Remaining scoped exceptions (lite CSS subset beyond the supported corpus, bitmap/Helvetica typography, GIF-only lite recording) have named owners, rationale, linked stories, and completion criteria in `docs/proof-pack.md`.
 
 ## Gate G1 — Lite corpus vs Chromium baseline
 
@@ -15,15 +19,27 @@ Generated: 2027-01-01. Branch `latch/m0` → `dev`.
 |---|---|---|
 | M0 | complete | contract/router/store/harness/baseline; M0 JS oracle retired |
 | M1 | complete | S018–S020, S032 isolation boundary; G1 pass |
-| M2 | complete for Chromium surface | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies |
-| M3 | complete core | S021 V8 JS/SPA, S022 layout/interaction, S023 rendering implemented within scoped contracts (ADRs 0001/0002); CSS layout fidelity expanded (UA defaults, box shorthands, content/border-box, percent/max widths, auto margins, em/rem/percent lengths, !important cascade, visibility override, relative offsets, bold PNG/PDF); CI runs 53186865325 and 53189990486 green on ubuntu/macOS/windows; full Web API/CSS fidelity remains follow-on |
-| M4 | complete core | S024 MCP + HTTP/skills, S025 adapters, S026 flows/batch, S027 dashboard, S035 WebMCP/plugins |
-| M5 | partial | S028 threat model + matrices documented/review pending; S029 docs complete; S030 proof pack + gate report complete for current scope; S031 lite WebGL/media not implemented (Chromium eligible) |
+| M2 | complete | S004–S017, S033, S034, S036; S007 handoff lifecycle; security policies; Chromium sandbox enabled (`--no-sandbox` removed) |
+| M3 | complete | S021 V8 JS/SPA + same-origin static ES module graphs (relative imports/exports, live bindings, singletons, 64-module cap, cross-origin redirect lock), S022 layout/interaction with widened CSS subset, S023 rendering (ADR 0001/0002, PNG/PDF redaction, per-page visual parity report) |
+| M4 | complete | S024 MCP + HTTP/skills (Chromatin tool names and `chromatin://skills/chromatin` URI), S025 adapters, S026 flows/batch, S027 dashboard, S035 WebMCP/plugins |
+| M5 | complete | S028 threat model + adversarial suite independently reviewed and closed; S029 docs complete; S030 proof pack + gate report complete; S031 WebGL/media fixtures, visual parity report, and module-loader/native adversarial coverage complete; technical rename to Chromatin complete |
 
-## Security matrices
+## Gate M5 / F013 closeout
 
-All implemented boundaries have passing tests mapped in `docs/threat-model.md` and `docs/proof-pack.md`: cross-agent authorization, host approvals, external engine/MCP trust, mailbox origins/redirects, profile archive/symlink/ACL, redaction leak fixtures, lite worker isolation (crash/OOM/timeout/RSS/admission), SSRF connection boundary, handoff lock/recovery, and lite JS runaway/heap confinement.
+- **S031**: Chromium WebGL and media fixtures pass (`crates/chromatin/tests/media_webgl.rs`: WebGL green pixel readback with `getError()==0`, WebM `loadeddata` 64×64 and playback progress; SwiftShader enabled in production launch args). Lite declares `webgl/media: unsupported` and returns `unsupported_capability` for layout/screenshot/PDF/click on canvas/media. `benchmarks/visual-parity.json` (schemaVersion 2) records per-corpus-page screenshot pixel diffs against Chromium at 800×600: static 1.65%, static-form 0.56%, auth 2.10%, interaction 4.46%, js-xhr 5.61%, spa 5.38%, render-basic 0.51%; render-unsupported is Chromium-only. Adversarial extensions cover module-loader `file://`/dynamic-import/cross-origin/redirect/cap/TLA rejection plus worker runaway/OOM/RSS/timeout/admission isolation.
+- **S028**: `docs/threat-model.md` matrices and test mapping cover all named adversarial categories (cross-agent, approvals/prompt injection, external/MCP trust, mailbox redirects/lookalikes, Windows ACL/symlink, secret redaction, lite isolation/admission, SSRF, module loader, cookies, handoff). Independent reviews on 2027-01-02 by @Hawk and a separate Codex read-only review initially returned changes requested; findings were fixed and re-reviewed: (1) removed Chromium `--no-sandbox` so the browser sandbox claim is true; (2) cookie jar enforces HttpOnly (sent on HTTP, hidden from `document.cookie`, cannot be overwritten by scripts), host-only vs Domain scoping, path boundaries, Secure, and `credentials: "omit"`; (3) direct tests added for TLA rejection, 64-module graph cap, dynamic-import rejection, cross-origin module redirect blocking, cookie isolation, and lite canvas/media unsupported outcomes. Final re-review: **LGTM** by read-only source inspection with no remaining blocking findings in reviewed scope.
+- **S030**: proof pack records reproducible commands and captured results for feature-level ACs; security matrices captured above; gate recommendation recorded; exceptions carry owner/rationale/linked story/completion criterion; technical rename (crates `chromatin-core`/`chromatin`/`chromatin-lite`, binaries `chromatin`/`chromatin-lite`, `CHROMATIN_*` env vars, default `~/.chromatin`, MCP `chromatin_*` tools, dashboard CSRF header) complete.
+
+## Security matrices summary
+
+All implemented boundaries have passing tests mapped in `docs/threat-model.md` and `docs/proof-pack.md`: cross-agent authorization, host approvals, external engine/MCP trust, mailbox origins/redirects, profile archive/symlink/ACL, redaction leak fixtures, lite worker isolation (crash/OOM/timeout/RSS/admission), SSRF connection boundary, lite cookie isolation, module-loader escape/redirect rejection, and JS runaway/heap confinement.
 
 ## Exceptions
 
-See `docs/proof-pack.md` "Explicit exceptions" table. The remaining exceptions with owners and completion criteria are: S031 lite WebGL/media/visual parity depth, scoped S021/S022/S023 fidelity extensions (module import graphs, full Web API, advanced CSS/typography), S028 independent review, S030 final sign-off, and internal technical rename (crate/binary/`CHROMATIN_*` env names; user-facing product is Chromatin).
+See `docs/proof-pack.md` "Explicit exceptions" table. Remaining scoped exceptions with owners and completion criteria: lite CSS subset beyond the supported corpus (flex/grid/absolute/fixed/sticky/transform/float/table route to Chromium), lite typography fidelity (bitmap/Helvetica; add shaping/raster when fidelity requirements expand), and lite GIF-only recording format. S028 independent review, S030 final proof pack, S031 engine-depth evidence, module import graphs, and the Chromatin technical rename are closed.
+
+## Sign-off
+
+- Implementation and proof pack: @Latch, 2027-01-02.
+- Independent security review: @Hawk (re-review: LGTM) and Codex read-only review, 2027-01-02.
+- Closure directive: Isaac requested closing all open items, 2027-01-02.
